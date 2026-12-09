@@ -29,8 +29,8 @@ const YTDLP_RELEASE_BASE = 'https://github.com/yt-dlp/yt-dlp/releases/latest/dow
 const MARTIN_RIEDL_BASE = 'https://ffmpeg.martin-riedl.de';
 const FFMPEG_STATIC_BASE = 'https://github.com/eugeneware/ffmpeg-static/releases/latest/download';
 
-const BTBN_WIN_FFMPEG_ZIP =
-  'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip';
+const WIN_FFMPEG_ZIP =
+  'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip';
 
 const USER_AGENT = 'XCast-Binary-Fetcher/1.1';
 const ALLOWED_DYLIB_PREFIXES = ['/usr/lib/', '/System/Library/Frameworks/'];
@@ -505,7 +505,7 @@ async function fetchFfmpegToolFromStaticFallback(tool, proxy, tmpDir, targetArch
 
 async function fetchWindowsYtdlp(proxy) {
   const targetBin = path.join(BIN_DIR, 'yt-dlp.exe');
-  const tmpDir = path.join(BIN_DIR, `.tmp-ytdlp-win-${randomUUID()}`);
+  const tmpDir = path.join(BIN_DIR, `tmp-ytdlp-win-${randomUUID()}`);
   fs.mkdirSync(tmpDir, { recursive: true });
   try {
     const sumsUrl = `${YTDLP_RELEASE_BASE}/SHA2-256SUMS`;
@@ -523,11 +523,16 @@ async function fetchWindowsYtdlp(proxy) {
     fs.rmSync(targetBin, { force: true });
     fs.renameSync(tmpExe, targetBin);
     const sizeBytes = fs.statSync(targetBin).size;
+    let versionLine = 'latest (win32)';
+    if (process.platform === 'win32') {
+      const { stdout } = await execFileAsync(targetBin, ['--version'], { timeout: 60000 });
+      versionLine = stdout.trim().split(/\r?\n/)[0]?.trim() || versionLine;
+    }
     return {
       name: 'yt-dlp.exe',
       path: targetBin,
       source: exeUrl,
-      versionLine: 'latest (win32)',
+      versionLine,
       sizeBytes,
       fileInfo: 'win32-x64',
       linkedLibs: [],
@@ -541,19 +546,26 @@ async function fetchWindowsYtdlp(proxy) {
 }
 
 async function fetchWindowsFfmpegSuite(proxy) {
-  const tmpDir = path.join(BIN_DIR, `.tmp-ffmpeg-win-${randomUUID()}`);
+  const tmpDir = path.join(BIN_DIR, `tmp-ffmpeg-win-${randomUUID()}`);
   const extractDir = path.join(tmpDir, 'extracted');
   fs.mkdirSync(extractDir, { recursive: true });
   try {
     const zipPath = path.join(tmpDir, 'ffmpeg-win64.zip');
-    console.log(`[ffmpeg/ffprobe win32] Downloading ${BTBN_WIN_FFMPEG_ZIP}`);
-    await curlDownloadFile(BTBN_WIN_FFMPEG_ZIP, zipPath, proxy, 300);
+    console.log(`[ffmpeg/ffprobe win32] Downloading ${WIN_FFMPEG_ZIP}`);
+    await curlDownloadFile(WIN_FFMPEG_ZIP, zipPath, proxy, 300);
+    const zipSize = fs.statSync(zipPath).size;
+    console.log(`[ffmpeg/ffprobe win32] Downloaded archive (${formatSize(zipSize)}), extracting...`);
     if (process.platform === 'win32') {
-      await execFileAsync(
-        'powershell',
-        ['-NoProfile', '-Command', `Expand-Archive -Path "${zipPath}" -DestinationPath "${extractDir}" -Force`],
-        { timeout: 120000 }
-      );
+      try {
+        await execFileAsync('tar.exe', ['-xf', zipPath, '-C', extractDir], { timeout: 120000 });
+      } catch (tarErr) {
+        console.warn(`[ffmpeg/ffprobe win32] tar.exe failed (${tarErr.message}), falling back to pwsh Expand-Archive...`);
+        await execFileAsync(
+          'pwsh',
+          ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${extractDir}' -Force`],
+          { timeout: 180000 }
+        );
+      }
     } else {
       await execFileAsync('unzip', ['-o', '-q', zipPath, '-d', extractDir], { timeout: 120000 });
     }
@@ -562,16 +574,24 @@ async function fetchWindowsFfmpegSuite(proxy) {
     const results = [];
     for (const exe of ['ffmpeg.exe', 'ffprobe.exe']) {
       const found = findFileRecursive(extractDir, exe);
-      if (!found) throw new Error(`${exe} not found inside Windows FFmpeg archive`);
+      if (!found) {
+        const topEntries = fs.readdirSync(extractDir).join(', ');
+        throw new Error(`${exe} not found inside Windows FFmpeg archive (extracted top entries: ${topEntries || '(empty)'})`);
+      }
       const target = path.join(BIN_DIR, exe);
       fs.rmSync(target, { force: true });
       fs.renameSync(found, target);
       const sha256 = await computeSha256(target);
+      let versionLine = 'yt-dlp FFmpeg win64 GPL';
+      if (process.platform === 'win32') {
+        const { stdout } = await execFileAsync(target, ['-version'], { timeout: 30000 });
+        versionLine = stdout.trim().split(/\r?\n/)[0]?.trim() || versionLine;
+      }
       results.push({
         name: exe,
         path: target,
-        source: BTBN_WIN_FFMPEG_ZIP,
-        versionLine: 'BtbN win64 GPL',
+        source: WIN_FFMPEG_ZIP,
+        versionLine,
         sizeBytes: fs.statSync(target).size,
         fileInfo: 'win32-x64',
         linkedLibs: [],
