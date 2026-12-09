@@ -47,7 +47,7 @@
         <div class="cookie-row">
           <div class="cookie-copy">
             <span class="cookie-title">附带当前站点 Cookie（免 macOS 钥匙串弹窗）</span>
-            <span class="cookie-sub">仅在内存临时导出并通过本地环回发送</span>
+            <span class="cookie-sub">仅经 127.0.0.1 环回发送，桌面端 0600 暂存并自动清理</span>
           </div>
           <button
             id="cookie-switch"
@@ -84,7 +84,7 @@
               <path d="M5 20h14" />
             </svg>
           </span>
-          <span id="btn-download-label">按默认画质直接下载</span>
+          <span id="btn-download-label">按最高画质直接下载</span>
         </button>
       </section>
 
@@ -187,7 +187,7 @@
           <rect x="4" y="11" width="16" height="10" rx="2" />
           <path d="M8 11V7a4 4 0 0 1 8 0v4" />
         </svg>
-        <span>仅与本机 127.0.0.1 通信，Cookie 不落盘不外传</span>
+        <span>仅与本机 127.0.0.1 通信，临时凭证 0600 暂存并自动销毁</span>
       </footer>
     </main>
 

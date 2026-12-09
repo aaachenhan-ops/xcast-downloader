@@ -1,6 +1,8 @@
-export function formatBytes(bytes?: number | null): string {
+import { AppLanguage, PlatformId } from '../../electron/types';
+
+export function formatBytes(bytes?: number | null, lang: AppLanguage = 'zh-CN'): string {
   if (bytes === undefined || bytes === null || !Number.isFinite(bytes) || bytes < 0) {
-    return '未知大小';
+    return lang === 'en' ? 'Unknown size' : '未知大小';
   }
   if (bytes === 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -13,9 +15,9 @@ export function formatBytes(bytes?: number | null): string {
   return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
 }
 
-export function formatDuration(seconds?: number | null): string {
+export function formatDuration(seconds?: number | null, lang: AppLanguage = 'zh-CN'): string {
   if (seconds === undefined || seconds === null || !Number.isFinite(seconds) || seconds < 0) {
-    return '未知时长';
+    return lang === 'en' ? 'Unknown duration' : '未知时长';
   }
   const s = Math.round(seconds);
   const h = Math.floor(s / 3600);
@@ -49,16 +51,16 @@ export function parseSpeedToBps(speed?: string | null): number {
   return value * (multipliers[unit] || 1);
 }
 
-export function formatSpeed(bytesPerSec: number): string {
+export function formatSpeed(bytesPerSec: number, lang: AppLanguage = 'zh-CN'): string {
   if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '0 B/s';
-  return `${formatBytes(bytesPerSec)}/s`;
+  return `${formatBytes(bytesPerSec, lang)}/s`;
 }
 
-export function formatTimestamp(ts?: number | null): string {
+export function formatTimestamp(ts?: number | null, lang: AppLanguage = 'zh-CN'): string {
   if (ts === undefined || ts === null || !Number.isFinite(ts) || ts <= 0) return '';
   const date = new Date(ts > 1e12 ? ts : ts * 1000);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN', {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -66,20 +68,25 @@ export function formatTimestamp(ts?: number | null): string {
   });
 }
 
-export function formatRelativeTime(ts?: number | null, now = Date.now()): string {
+export function formatRelativeTime(
+  ts?: number | null,
+  now = Date.now(),
+  lang: AppLanguage = 'zh-CN'
+): string {
   if (ts === undefined || ts === null || !Number.isFinite(ts) || ts <= 0) return '';
   const ms = ts > 1e12 ? ts : ts * 1000;
   const diffSec = Math.floor((now - ms) / 1000);
-  if (diffSec < 10) return '刚刚';
-  if (diffSec < 60) return `${diffSec} 秒前`;
+  const isEn = lang === 'en';
+  if (diffSec < 10) return isEn ? 'Just now' : '刚刚';
+  if (diffSec < 60) return isEn ? `${diffSec}s ago` : `${diffSec} 秒前`;
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} 分钟前`;
+  if (diffMin < 60) return isEn ? `${diffMin}m ago` : `${diffMin} 分钟前`;
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour} 小时前`;
+  if (diffHour < 24) return isEn ? `${diffHour}h ago` : `${diffHour} 小时前`;
   const diffDay = Math.floor(diffHour / 24);
-  if (diffDay === 1) return '昨天';
-  if (diffDay < 7) return `${diffDay} 天前`;
-  return formatTimestamp(ms);
+  if (diffDay === 1) return isEn ? 'Yesterday' : '昨天';
+  if (diffDay < 7) return isEn ? `${diffDay}d ago` : `${diffDay} 天前`;
+  return formatTimestamp(ms, lang);
 }
 
 export function browserLabel(id: string): string {
@@ -97,8 +104,9 @@ export function browserLabel(id: string): string {
   return map[id] || id;
 }
 
-export function cleanIpcError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '未知错误');
+export function cleanIpcError(err: unknown, lang: AppLanguage = 'zh-CN'): string {
+  const fallback = lang === 'en' ? 'Unknown error' : '未知错误';
+  const raw = err instanceof Error ? err.message : String(err ?? fallback);
   return raw
     .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '')
     .trim();
@@ -110,6 +118,9 @@ export interface ExtractedUrlBatch {
   ignoredLines: number;
 }
 
+const ASCII_URL_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gi;
+const TRAILING_PUNCT_RE = /[.,;:!?)\]}'"。，；！？】）」》]+$/;
+
 export function extractUrlsFromText(text: string): ExtractedUrlBatch {
   const lines = text.split(/\r?\n/);
   const seen = new Set<string>();
@@ -117,18 +128,16 @@ export function extractUrlsFromText(text: string): ExtractedUrlBatch {
   let duplicates = 0;
   let ignoredLines = 0;
 
-  const urlRegex = /https?:\/\/[^\s<>"'`\u3000]+/gi;
-
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
-    const matches = trimmed.match(urlRegex);
+    const matches = trimmed.match(ASCII_URL_RE);
     if (!matches || matches.length === 0) {
       ignoredLines += 1;
       continue;
     }
     for (const rawMatch of matches) {
-      const cleaned = rawMatch.replace(/[.,;:!?)\]}'"。，；！？】）」》]+$/, '');
+      const cleaned = rawMatch.replace(TRAILING_PUNCT_RE, '');
       try {
         const parsed = new URL(cleaned);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -150,13 +159,17 @@ export function extractUrlsFromText(text: string): ExtractedUrlBatch {
   return { valid, duplicates, ignoredLines };
 }
 
-import { PlatformId } from '../../electron/types';
-
 export function detectPlatformId(url?: string): Exclude<PlatformId, 'all'> {
   if (!url) return 'other';
   try {
     const host = new URL(url).hostname.toLowerCase();
-    if (host === 'x.com' || host.endsWith('.x.com') || host === 'twitter.com' || host.endsWith('.twitter.com') || host === 't.co') {
+    if (
+      host === 'x.com' ||
+      host.endsWith('.x.com') ||
+      host === 'twitter.com' ||
+      host.endsWith('.twitter.com') ||
+      host === 't.co'
+    ) {
       return 'x';
     }
     if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be') {
@@ -177,13 +190,28 @@ export function detectPlatformId(url?: string): Exclude<PlatformId, 'all'> {
     if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
       return 'tiktok';
     }
-    if (host === 'bilibili.com' || host.endsWith('.bilibili.com') || host === 'b23.tv' || host === 'bili2233.cn') {
+    if (
+      host === 'bilibili.com' ||
+      host.endsWith('.bilibili.com') ||
+      host === 'b23.tv' ||
+      host === 'bili2233.cn'
+    ) {
       return 'bilibili';
     }
-    if (host === 'xiaohongshu.com' || host.endsWith('.xiaohongshu.com') || host === 'xhslink.com') {
+    if (
+      host === 'xiaohongshu.com' ||
+      host.endsWith('.xiaohongshu.com') ||
+      host === 'xhslink.com' ||
+      host.endsWith('.xhslink.com')
+    ) {
       return 'xiaohongshu';
     }
-    if (host === 'douyin.com' || host.endsWith('.douyin.com') || host === 'iesdouyin.com' || host.endsWith('.iesdouyin.com')) {
+    if (
+      host === 'douyin.com' ||
+      host.endsWith('.douyin.com') ||
+      host === 'iesdouyin.com' ||
+      host.endsWith('.iesdouyin.com')
+    ) {
       return 'douyin';
     }
     if (host === 'twitch.tv' || host.endsWith('.twitch.tv')) {
@@ -198,57 +226,109 @@ export function detectPlatformId(url?: string): Exclude<PlatformId, 'all'> {
 export function extractCleanUrlFromShareText(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) return '';
-  if (/^https?:\/\/\S+$/i.test(trimmed)) return trimmed;
-  const match = trimmed.match(/https?:\/\/[^\s<>"'`\u3000]+/i);
+  const match = trimmed.match(/https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/i);
   if (!match) return trimmed;
-  return match[0].replace(/[.,;:!?)\]}'"。，；！？】）」》]+$/, '');
+  return match[0].replace(TRAILING_PUNCT_RE, '');
 }
 
-export function detectPlatformTag(url: string): string {
+export function detectPlatformTag(url: string, lang: AppLanguage = 'zh-CN'): string {
+  const isEn = lang === 'en';
   try {
-    const host = new URL(url).hostname.toLowerCase();
-    if (host.includes('x.com') || host.includes('twitter.com') || host.includes('t.co')) {
-      if (/\/i\/broadcasts\//i.test(url)) return 'X 直播';
-      if (/\/i\/spaces\//i.test(url)) return 'X Space';
-      return 'X';
+    const parsed = new URL(url);
+    const id = detectPlatformId(url);
+    switch (id) {
+      case 'x':
+        if (/\/i\/broadcasts\//i.test(url)) return isEn ? 'X Live' : 'X 直播';
+        if (/\/i\/spaces\//i.test(url)) return 'X Space';
+        return 'X';
+      case 'youtube':
+        return 'YouTube';
+      case 'instagram':
+        return 'Instagram';
+      case 'facebook':
+        return 'Facebook';
+      case 'tiktok':
+        return 'TikTok';
+      case 'bilibili':
+        return 'Bilibili';
+      case 'xiaohongshu':
+        return isEn ? 'Xiaohongshu' : '小红书';
+      case 'douyin':
+        return isEn ? 'Douyin' : '抖音';
+      case 'twitch':
+        return 'Twitch';
+      default:
+        return parsed.hostname.toLowerCase().replace(/^www\./, '') || (isEn ? 'Media URL' : '视频链接');
     }
-    if (host.includes('youtube.com') || host.includes('youtu.be')) return 'YouTube';
-    if (host.includes('instagram.com') || host.includes('instagr.am')) return 'Instagram';
-    if (host.includes('facebook.com') || host.includes('fb.watch') || host.includes('fb.com')) return 'Facebook';
-    if (host.includes('tiktok.com')) return 'TikTok';
-    if (host.includes('bilibili.com') || host.includes('b23.tv')) return 'Bilibili';
-    if (host.includes('xiaohongshu.com') || host.includes('xhslink.com')) return '小红书';
-    if (host.includes('douyin.com') || host.includes('iesdouyin.com')) return '抖音';
-    if (host.includes('twitch.tv')) return 'Twitch';
-    return host.replace(/^www\./, '');
   } catch {
-    return '视频链接';
+    return isEn ? 'Media URL' : '视频链接';
   }
 }
 
-export function renderFilenamePreview(template: string): {
+export function renderFilenamePreview(
+  template: string,
+  lang: AppLanguage = 'zh-CN'
+): {
   preview: string;
   invalidReason: string | null;
 } {
+  const isEn = lang === 'en';
   const trimmed = template.trim();
   if (!trimmed) {
-    return { preview: '', invalidReason: '文件名模板不能为空' };
+    return {
+      preview: '',
+      invalidReason: isEn ? 'Filename template cannot be empty' : '文件名模板不能为空',
+    };
   }
-  if (trimmed.includes('\0')) {
-    return { preview: '', invalidReason: '模板不能包含非法空字符' };
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+    return {
+      preview: '',
+      invalidReason: isEn
+        ? 'Template cannot contain control or null characters'
+        : '模板不能包含非法控制字符或空字节',
+    };
   }
-  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || /^[a-zA-Z]:/.test(trimmed)) {
-    return { preview: '', invalidReason: '模板不能使用绝对路径' };
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('\\') ||
+    trimmed.startsWith('~') ||
+    /^[a-zA-Z]:/.test(trimmed)
+  ) {
+    return {
+      preview: '',
+      invalidReason: isEn
+        ? 'Template cannot use absolute paths, drive letters, or ~ prefix'
+        : '模板不能使用绝对路径、盘符或 ~ 主目录前缀',
+    };
   }
-  if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed) || trimmed.includes('..')) {
-    return { preview: '', invalidReason: '模板不能包含上级目录路径 (..)' };
+  if (trimmed.includes('..')) {
+    return {
+      preview: '',
+      invalidReason: isEn
+        ? 'Template cannot contain parent directory segments (..)'
+        : '模板不能包含上级目录路径 (..)',
+    };
   }
-  if (/[<>:"|?*]/.test(trimmed.replace(/%\([^)]+\)[a-zA-Z0-9._-]*/g, ''))) {
-    return { preview: '', invalidReason: '包含文件系统不支持的字符 (< > : " | ? *)' };
+  if (trimmed.includes('/') || trimmed.includes('\\')) {
+    return {
+      preview: '',
+      invalidReason: isEn
+        ? 'Template cannot contain path separators (/ or \\)'
+        : '模板不能包含路径分隔符 (/ 或 \\)',
+    };
+  }
+  const strippedPlaceholders = trimmed.replace(/%\([^)]+\)[a-zA-Z0-9._-]*/g, '');
+  if (/[<>:"|?*]/.test(strippedPlaceholders)) {
+    return {
+      preview: '',
+      invalidReason: isEn
+        ? 'Contains characters unsupported by file systems (< > : " | ? *)'
+        : '包含文件系统不支持的字符 (< > : " | ? *)',
+    };
   }
 
   const samples: Record<string, string> = {
-    title: 'X 直播回放示例标题',
+    title: isEn ? 'Sample Live Replay Title' : 'X 直播回放示例标题',
     uploader: 'elonmusk',
     uploader_id: 'elonmusk',
     upload_date: '20261208',
@@ -261,10 +341,15 @@ export function renderFilenamePreview(template: string): {
 
   let rendered = trimmed.replace(
     /%\(([^)|>]+)(?:>[^)|]*)?(?:\|([^)]*))?\)[0-9.]*[a-zA-Z]/g,
-    (_m, key: string, fallback?: string) => {
-      const cleanKey = key.trim();
-      if (samples[cleanKey]) return samples[cleanKey];
-      return fallback !== undefined ? fallback : cleanKey;
+    (_m, rawKeys: string, fallback?: string) => {
+      const candidates = rawKeys
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean);
+      for (const candidate of candidates) {
+        if (samples[candidate]) return samples[candidate];
+      }
+      return fallback !== undefined ? fallback : candidates[0] || rawKeys.trim();
     }
   );
 
@@ -302,43 +387,49 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function maskBridgeToken(token?: string | null): string {
-  if (!token) return '尚未生成';
+export function maskBridgeToken(token?: string | null, lang: AppLanguage = 'zh-CN'): string {
+  if (!token) return lang === 'en' ? 'Not generated' : '尚未生成';
   if (token.length <= 8) return '••••••••';
   return `${token.slice(0, 4)} •••• •••• •••• •••• ${token.slice(-4)}`;
 }
 
 export function getBinarySourceBadge(
   source: 'custom' | 'managed' | 'bundled' | 'system' | null | undefined,
-  variant: 'onboarding' | 'settings' = 'settings'
+  variant: 'onboarding' | 'settings' = 'settings',
+  lang: AppLanguage = 'zh-CN'
 ): { label: string; className: string } {
+  const isEn = lang === 'en';
   if (source === 'bundled') {
     return {
-      label: '内置零依赖',
-      className: 'bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[#38BDF8]',
+      label: isEn ? 'Bundled' : '内置零依赖',
+      className: 'bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent)]',
     };
   }
   if (source === 'managed') {
     return {
-      label: variant === 'onboarding' ? '托管版本' : '托管升级',
-      className: 'bg-[#10B981]/12 border border-[#10B981]/30 text-[#34D399]',
+      label: isEn
+        ? 'Managed'
+        : variant === 'onboarding'
+          ? '托管版本'
+          : '托管升级',
+      className: 'bg-[var(--success-soft)] border border-[var(--success-border)] text-[var(--success-text)]',
     };
   }
   if (source === 'custom') {
     return {
-      label: '自定义',
-      className: 'bg-white/[0.08] border border-white/[0.15] text-[#F4F6FA]',
+      label: isEn ? 'Custom' : '自定义',
+      className: 'bg-[var(--bg-control)] border border-[var(--border-default)] text-[var(--text-primary)]',
     };
   }
   if (source === 'system') {
     return {
-      label: '系统',
-      className: 'bg-white/[0.06] border border-white/[0.1] text-[#CBD5E1]',
+      label: isEn ? 'System' : '系统',
+      className: 'bg-[var(--bg-control)] border border-[var(--border-subtle)] text-[var(--text-secondary)]',
     };
   }
   return {
-    label: '未检测到',
-    className: 'bg-[#F59E0B]/15 border border-[#F59E0B]/30 text-[#FCD34D]',
+    label: isEn ? 'Missing' : '未检测到',
+    className: 'bg-[var(--warning-soft)] border border-[var(--warning-border)] text-[var(--warning-text)]',
   };
 }
 

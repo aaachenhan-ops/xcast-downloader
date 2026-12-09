@@ -57,7 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleTheme,
   onToggleLanguage,
 }) => {
-  const { isEn, t } = useI18n();
+  const { lang, isEn, t } = useI18n();
   const telemetry = useMemo(() => {
     let downloading = 0;
     let recording = 0;
@@ -187,21 +187,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
     diskFreeBytes !== undefined && diskTotalBytes > 0
       ? Math.min(100, Math.max(0, ((diskTotalBytes - diskFreeBytes) / diskTotalBytes) * 100))
       : 0;
-  const minSafeBytes = Math.max(
-    2 * 1024 * 1024 * 1024,
-    (settings?.minFreeSpaceMB || 2048) * 1024 * 1024
-  );
+  const minSafeBytes = Math.max(256, settings?.minFreeSpaceMB || 1024) * 1024 * 1024;
   const diskCritical = diskFreeBytes !== undefined && diskFreeBytes < minSafeBytes;
   const diskWarning =
     !diskCritical &&
     diskFreeBytes !== undefined &&
-    diskFreeBytes < 10 * 1024 * 1024 * 1024;
+    diskFreeBytes < Math.max(minSafeBytes * 2, 10 * 1024 * 1024 * 1024);
 
   const summaryParts: string[] = [];
-  if (telemetry.downloading > 0) summaryParts.push(`${telemetry.downloading} 下载`);
-  if (telemetry.recording > 0) summaryParts.push(`${telemetry.recording} 录制`);
-  if (telemetry.finalizing > 0) summaryParts.push(`${telemetry.finalizing} 封装`);
-  if (telemetry.queued > 0) summaryParts.push(`${telemetry.queued} 排队`);
+  if (telemetry.downloading > 0) {
+    summaryParts.push(
+      isEn ? `${telemetry.downloading} downloading` : `${telemetry.downloading} 下载`
+    );
+  }
+  if (telemetry.recording > 0) {
+    summaryParts.push(
+      isEn ? `${telemetry.recording} recording` : `${telemetry.recording} 录制`
+    );
+  }
+  if (telemetry.finalizing > 0) {
+    summaryParts.push(
+      isEn ? `${telemetry.finalizing} muxing` : `${telemetry.finalizing} 封装`
+    );
+  }
+  if (telemetry.queued > 0) {
+    summaryParts.push(isEn ? `${telemetry.queued} queued` : `${telemetry.queued} 排队`);
+  }
 
   return (
     <aside className="w-[228px] shrink-0 mac-sidebar border-r border-[var(--border-subtle)] flex flex-col select-none">
@@ -302,10 +313,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span
                     title={
                       !toolsReady
-                        ? '底层工具缺失'
+                        ? t('底层工具缺失', 'Core binaries missing')
                         : ytdlpOutdated
-                          ? 'yt-dlp 版本过旧，建议升级'
-                          : 'XCast 有新版本可用'
+                          ? t('yt-dlp 版本过旧，建议升级', 'yt-dlp is outdated, update recommended')
+                          : t('XCast 有新版本可用', 'XCast update available')
                     }
                     className={`w-2 h-2 rounded-full ${
                       isActive
@@ -369,7 +380,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }`}
                 />
                 <span className="font-mono-tabular text-[var(--accent)] font-semibold">
-                  {telemetry.totalSpeedBps > 0 ? formatSpeed(telemetry.totalSpeedBps) : '准备中'}
+                  {telemetry.totalSpeedBps > 0
+                    ? formatSpeed(telemetry.totalSpeedBps, lang)
+                    : t('准备中', 'Starting')}
                 </span>
               </span>
               <ArrowUpRight size={12} className="text-[var(--text-muted)]" />
@@ -414,7 +427,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       : 'text-[var(--text-primary)]'
                 }`}
               >
-                {diskFreeBytes !== undefined ? formatBytes(diskFreeBytes) : t('检测中', 'Checking')}
+                {diskFreeBytes !== undefined
+                  ? formatBytes(diskFreeBytes, lang)
+                  : t('检测中', 'Checking')}
               </span>
             </div>
 

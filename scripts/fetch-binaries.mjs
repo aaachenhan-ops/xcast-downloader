@@ -390,10 +390,20 @@ async function fetchYtdlp(proxy, targetArch = 'arm64') {
     const extractedBundleRoot = path.dirname(extractedExe);
     fs.chmodSync(extractedExe, 0o755);
 
-    const info = await inspectBinary(extractedExe, 'yt-dlp', ['--version'], {
-      checkOtool: false,
-      targetArch,
-    });
+    const canExecLocal = process.platform === 'darwin' && process.arch === targetArch;
+    const info = canExecLocal
+      ? await inspectBinary(extractedExe, 'yt-dlp', ['--version'], {
+          checkOtool: false,
+          targetArch,
+        })
+      : {
+          name: 'yt-dlp',
+          path: extractedExe,
+          sizeBytes: fs.statSync(extractedExe).size,
+          fileInfo: `darwin-${targetArch} (cross-fetched)`,
+          linkedLibs: [],
+          versionLine: `macOS ${targetArch} (cross-fetched)`,
+        };
 
     const backupBundleDir = `${bundleDir}.bak-${randomUUID()}`;
     if (fs.existsSync(bundleDir)) {
@@ -513,13 +523,17 @@ async function fetchWindowsYtdlp(proxy) {
     console.log(`[yt-dlp.exe] Fetching checksums from ${sumsUrl}`);
     const sumsText = await curlFetchText(sumsUrl, proxy, 30);
     const expectedSha256 = parseChecksumForFilename(sumsText, 'yt-dlp.exe');
+    if (!expectedSha256) {
+      throw new Error('Could not find yt-dlp.exe entry in SHA2-256SUMS');
+    }
     const tmpExe = path.join(tmpDir, 'yt-dlp.exe');
     console.log(`[yt-dlp.exe] Downloading ${exeUrl}`);
     await curlDownloadFile(exeUrl, tmpExe, proxy, 300);
     const actualSha256 = await computeSha256(tmpExe);
-    if (expectedSha256 && actualSha256 !== expectedSha256) {
+    if (actualSha256 !== expectedSha256) {
       throw new Error(`yt-dlp.exe SHA-256 mismatch: expected ${expectedSha256}, got ${actualSha256}`);
     }
+    console.log(`[yt-dlp.exe] SHA-256 verified: ${actualSha256}`);
     fs.rmSync(targetBin, { force: true });
     fs.renameSync(tmpExe, targetBin);
     const sizeBytes = fs.statSync(targetBin).size;
@@ -559,10 +573,12 @@ async function fetchWindowsFfmpegSuite(proxy) {
       try {
         await execFileAsync('tar.exe', ['-xf', zipPath, '-C', extractDir], { timeout: 120000 });
       } catch (tarErr) {
-        console.warn(`[ffmpeg/ffprobe win32] tar.exe failed (${tarErr.message}), falling back to pwsh Expand-Archive...`);
+        console.warn(`[ffmpeg/ffprobe win32] tar.exe failed (${tarErr.message}), falling back to powershell Expand-Archive...`);
+        const psZip = zipPath.replace(/'/g, "''");
+        const psDest = extractDir.replace(/'/g, "''");
         await execFileAsync(
-          'pwsh',
-          ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${extractDir}' -Force`],
+          'powershell',
+          ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${psZip}' -DestinationPath '${psDest}' -Force`],
           { timeout: 180000 }
         );
       }

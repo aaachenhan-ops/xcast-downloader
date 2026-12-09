@@ -47,8 +47,8 @@
   - **合集与多 P 选集抽屉**：支持 YouTube 播放列表与 Bilibili 多 P 批量勾选入队
   - **四格式无损/高清音频导出**：`M4A` / `MP3` / `FLAC` / `WAV`
   - **剪辑与归档增强**：H.264 / QuickTime 兼容优先、内嵌章节、B 站弹幕 (`.xml`)、独立高清封面 (`.jpg`)、按平台自动建子目录
-  - **直播开播监控与录制**：支持 X / Twitch 直播监控与从头回溯录制
-- **浏览器伴生扩展 (`v1.2.0`)**：覆盖全部 9 大平台，网页内一键「发送到 XCast」或右键直传当前登录态 Cookie，仅走本机 `127.0.0.1` 令牌通道，**彻底告别 macOS 钥匙串反复弹窗**。
+  - **直播开播监控与录制**：原生支持 **Twitch / YouTube Live / Bilibili Live / Kick** 主播开播监控（以及 X 直播/Spaces 广播直链），开播自动从头回溯录制
+- **浏览器伴生扩展 (`v1.2.1`)**：覆盖全部 9 大平台，网页内一键「发送到 XCast」或右键直传当前登录态 Cookie，仅走本机 `127.0.0.1` 令牌通道，**彻底告别 macOS 钥匙串反复弹窗**。
 - **100% 本地隐私零遥测**：无需注册登录，不经过任何第三方中转服务器，内置独立封装的 `yt-dlp` 与 `ffmpeg`，开箱即用。
 
 ---
@@ -64,7 +64,7 @@
 | 一键 AI 字幕文稿 (`.md` / `.txt` / `.srt`) | **内置预览 + 复制** | 不支持 | 不支持 | 不支持 | 需手写脚本 |
 | 可视化区间裁剪 + SponsorBlock | **可视化面板** | 部分支持 | 不支持 | 参数配置 | 手写参数 |
 | 开播监控与直播录制 | **内置** | 不支持 | 不支持 | 不支持 | 需外部脚本 |
-| 免钥匙串弹窗携带登录态 | **伴生扩展 v1.2.0** | Safari 扩展 | 不支持 | 需钥匙串 | 需钥匙串/导出 |
+| 免钥匙串弹窗携带登录态 | **伴生扩展 v1.2.1** | Safari 扩展 | 不支持 | 需钥匙串 | 需钥匙串/导出 |
 | 纯本地零中转隐私安全 | **100% 本地** | 本地 | 经过云端代理 | 本地 | 本地 |
 
 ---
@@ -76,7 +76,7 @@
 - **macOS (Apple Silicon M1/M2/M3/M4)**：`XCast-x.y.z-mac-arm64.dmg`
 - **macOS (Intel 芯片)**：`XCast-x.y.z-mac-x64.dmg`
 - **Windows (64 位)**：`XCast-x.y.z-win-x64-setup.exe`（安装版）或 `XCast-x.y.z-win-x64-portable.exe`（绿色便携版）
-- **浏览器伴生扩展**：`xcast-companion-extension-v1.2.0.zip`
+- **浏览器伴生扩展**：`xcast-companion-extension-v1.2.1.zip`
 
 ### macOS 首次打开说明（无付费 Apple 开发者证书的开源构建）
 
@@ -102,7 +102,7 @@ xattr -cr /Applications/XCast.app
 
 ### 安装浏览器伴生扩展（Chrome / Edge / Brave / Arc）
 
-1. 解压 `xcast-companion-extension-v1.2.0.zip`（或在 XCast「设置 -> 浏览器伴生扩展」中一键打开目录）。
+1. 解压 `xcast-companion-extension-v1.2.1.zip`（或在 XCast「设置 -> 浏览器伴生扩展」中一键打开目录）。
 2. 在浏览器地址栏访问 `chrome://extensions`（或 `edge://extensions`），打开右上角 **开发者模式**。
 3. 点击 **加载已解压的扩展程序**，选择解压后的目录。
 4. 从 XCast「设置」复制本地 **配对令牌 (Pairing Token)** 粘贴到扩展弹窗中即可完成配对。

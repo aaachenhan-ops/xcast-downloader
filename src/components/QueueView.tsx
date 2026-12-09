@@ -19,9 +19,10 @@ import {
   Scissors,
   ShieldCheck,
 } from '@phosphor-icons/react';
-import { DownloadTask, PlatformId, TaskStatus } from '../../electron/types';
+import { AppLanguage, DownloadTask, PlatformId, TaskStatus } from '../../electron/types';
 import {
   cleanIpcError,
+  copyToClipboard,
   detectPlatformId,
   detectPlatformTag,
   formatBytes,
@@ -31,19 +32,6 @@ import {
 import { ConfirmDialogOptions } from './ConfirmDialog';
 import { ToastItem } from './ToastContainer';
 import { useI18n } from '../i18n';
-
-const PLATFORM_FILTER_LABELS: Array<{ id: Exclude<PlatformId, 'all'>; label: string }> = [
-  { id: 'x', label: 'X' },
-  { id: 'youtube', label: 'YouTube' },
-  { id: 'instagram', label: 'Instagram' },
-  { id: 'facebook', label: 'Facebook' },
-  { id: 'tiktok', label: 'TikTok' },
-  { id: 'bilibili', label: 'Bilibili' },
-  { id: 'xiaohongshu', label: '小红书' },
-  { id: 'douyin', label: '抖音' },
-  { id: 'twitch', label: 'Twitch' },
-  { id: 'other', label: '其他站点' },
-];
 
 interface QueueViewProps {
   tasks: DownloadTask[];
@@ -68,16 +56,52 @@ interface QueueViewProps {
 
 type FilterTab = 'all' | 'active' | 'live' | 'completed' | 'failed';
 
-const STATUS_BADGE: Record<TaskStatus, { label: string; cls: string }> = {
-  queued: { label: '排队中', cls: 'bg-[var(--bg-control)] text-[var(--text-secondary)] border-[var(--border-default)]' },
-  downloading: { label: '下载中', cls: 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]' },
-  recording: { label: '直播录制中', cls: 'bg-[var(--live-soft)] text-[var(--danger-text)] border-[var(--danger-border)]' },
-  finalizing: { label: '正在封装', cls: 'bg-[var(--warning-soft)] text-[var(--warning-text)] border-[var(--warning-border)]' },
-  paused: { label: '已暂停', cls: 'bg-[var(--bg-control)] text-[var(--text-primary)] border-[var(--border-default)]' },
-  completed: { label: '已完成', cls: 'bg-[var(--success-soft)] text-[var(--success-text)] border-[var(--success-border)]' },
-  failed: { label: '失败', cls: 'bg-[var(--live-soft)] text-[var(--danger-text)] border-[var(--danger-border)]' },
-  canceled: { label: '已取消', cls: 'bg-[var(--bg-control)] text-[var(--text-muted)] border-[var(--border-default)]' },
-};
+function getStatusBadge(status: TaskStatus, lang: AppLanguage): { label: string; cls: string } {
+  const isEn = lang === 'en';
+  switch (status) {
+    case 'queued':
+      return {
+        label: isEn ? 'Queued' : '排队中',
+        cls: 'bg-[var(--bg-control)] text-[var(--text-secondary)] border-[var(--border-default)]',
+      };
+    case 'downloading':
+      return {
+        label: isEn ? 'Downloading' : '下载中',
+        cls: 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]',
+      };
+    case 'recording':
+      return {
+        label: isEn ? 'Recording' : '直播录制中',
+        cls: 'bg-[var(--live-soft)] text-[var(--danger-text)] border-[var(--danger-border)]',
+      };
+    case 'finalizing':
+      return {
+        label: isEn ? 'Finalizing' : '正在封装',
+        cls: 'bg-[var(--warning-soft)] text-[var(--warning-text)] border-[var(--warning-border)]',
+      };
+    case 'paused':
+      return {
+        label: isEn ? 'Paused' : '已暂停',
+        cls: 'bg-[var(--bg-control)] text-[var(--text-primary)] border-[var(--border-default)]',
+      };
+    case 'completed':
+      return {
+        label: isEn ? 'Completed' : '已完成',
+        cls: 'bg-[var(--success-soft)] text-[var(--success-text)] border-[var(--success-border)]',
+      };
+    case 'failed':
+      return {
+        label: isEn ? 'Failed' : '失败',
+        cls: 'bg-[var(--live-soft)] text-[var(--danger-text)] border-[var(--danger-border)]',
+      };
+    case 'canceled':
+    default:
+      return {
+        label: isEn ? 'Canceled' : '已取消',
+        cls: 'bg-[var(--bg-control)] text-[var(--text-muted)] border-[var(--border-default)]',
+      };
+  }
+}
 
 interface ErrorDiagnosis {
   advice: string;
@@ -85,15 +109,16 @@ interface ErrorDiagnosis {
   actionKind: 'settings' | 'logs';
 }
 
-function diagnoseTaskError(error?: string): ErrorDiagnosis | null {
+function diagnoseTaskError(error: string | undefined, lang: AppLanguage): ErrorDiagnosis | null {
   if (!error) return null;
+  const isEn = lang === 'en';
   const lower = error.toLowerCase();
-  if (
-    /cookie|401|403|login|sign in|nsfw|age|登录|年龄|凭证|私有|受保护|auth/.test(lower)
-  ) {
+  if (/cookie|401|403|login|sign in|nsfw|age|登录|年龄|凭证|私有|受保护|auth/.test(lower)) {
     return {
-      advice: '该内容可能需要登录身份，建议切换浏览器 Cookie 或导入 cookies.txt。',
-      actionLabel: '配置 Cookie',
+      advice: isEn
+        ? 'This media may require authentication. Try switching browser cookies or importing cookies.txt.'
+        : '该内容可能需要登录身份，建议切换浏览器 Cookie 或导入 cookies.txt。',
+      actionLabel: isEn ? 'Configure Cookies' : '配置 Cookie',
       actionKind: 'settings',
     };
   }
@@ -103,35 +128,45 @@ function diagnoseTaskError(error?: string): ErrorDiagnosis | null {
     )
   ) {
     return {
-      advice: '网络连接或代理通道异常，请核对代理端口或切换系统代理模式。',
-      actionLabel: '检查代理',
+      advice: isEn
+        ? 'Network or proxy connection failed. Check your proxy port or system proxy settings.'
+        : '网络连接或代理通道异常，请核对代理端口或切换系统代理模式。',
+      actionLabel: isEn ? 'Check Proxy' : '检查代理',
       actionKind: 'settings',
     };
   }
   if (/enospc|no space|磁盘|空间不足|disk/.test(lower)) {
     return {
-      advice: '目标磁盘可用空间不足，请清理空间或更换默认保存目录。',
-      actionLabel: '更改目录',
+      advice: isEn
+        ? 'Insufficient free disk space. Free up space or select another download folder.'
+        : '目标磁盘可用空间不足，请清理空间或更换默认保存目录。',
+      actionLabel: isEn ? 'Change Folder' : '更改目录',
       actionKind: 'settings',
     };
   }
   if (/429|rate limit|too many requests|限流|频繁/.test(lower)) {
     return {
-      advice: '触发平台速率限制，建议降低并发任务数或稍后重试。',
-      actionLabel: '调整并发',
+      advice: isEn
+        ? 'Rate limited by platform. Lower concurrent downloads or retry later.'
+        : '触发平台速率限制，建议降低并发任务数或稍后重试。',
+      actionLabel: isEn ? 'Adjust Concurrency' : '调整并发',
       actionKind: 'settings',
     };
   }
   if (/ffmpeg|ffprobe|合并|封装/.test(lower)) {
     return {
-      advice: '音视频合并或封装依赖 ffmpeg，请检查工具链配置。',
-      actionLabel: '检查工具链',
+      advice: isEn
+        ? 'Muxing or transcoding requires ffmpeg. Check your toolchain configuration.'
+        : '音视频合并或封装依赖 ffmpeg，请检查工具链配置。',
+      actionLabel: isEn ? 'Check Toolchain' : '检查工具链',
       actionKind: 'settings',
     };
   }
   return {
-    advice: '可展开实时日志查看底层输出详情以定位原因。',
-    actionLabel: '展开日志',
+    advice: isEn
+      ? 'Expand live logs to inspect detailed engine output.'
+      : '可展开实时日志查看底层输出详情以定位原因。',
+    actionLabel: isEn ? 'View Logs' : '展开日志',
     actionKind: 'logs',
   };
 }
@@ -166,6 +201,7 @@ const TaskLogDrawer: React.FC<{
   isActive: boolean;
   onCopyLogs: () => void;
 }> = ({ logs, isActive, onCopyLogs }) => {
+  const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -184,7 +220,9 @@ const TaskLogDrawer: React.FC<{
     >
       <div className="bg-[var(--bg-subtle)] border border-[var(--border-subtle)] rounded-lg overflow-hidden">
         <div className="px-3 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-          <span className="font-mono-tabular">实时日志 ({logs.length} 行)</span>
+          <span className="font-mono-tabular">
+            {t(`实时日志 (${logs.length} 行)`, `Live Logs (${logs.length} lines)`)}
+          </span>
           <button
             type="button"
             disabled={logs.length === 0}
@@ -192,7 +230,7 @@ const TaskLogDrawer: React.FC<{
             className="flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--accent)] disabled:opacity-40 transition-colors"
           >
             <Copy size={12} />
-            <span>复制日志</span>
+            <span>{t('复制日志', 'Copy Logs')}</span>
           </button>
         </div>
         <div
@@ -200,7 +238,7 @@ const TaskLogDrawer: React.FC<{
           className="p-3 max-h-44 overflow-y-auto scrollbar-stable font-mono-tabular text-[11px] text-[var(--text-muted)] space-y-1 select-text"
         >
           {logs.length === 0 ? (
-            <div className="text-[var(--text-muted)]">暂无日志输出</div>
+            <div className="text-[var(--text-muted)]">{t('暂无日志输出', 'No log output yet')}</div>
           ) : (
             logs.map((line, i) => (
               <div key={i} className="break-all leading-relaxed">
@@ -232,12 +270,28 @@ export const QueueView: React.FC<QueueViewProps> = ({
   onConfirm,
   onToast,
 }) => {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [filter, setFilter] = useState<FilterTab>('all');
   const [platformFilter, setPlatformFilter] = useState<PlatformId>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
   const [now, setNow] = useState(() => Date.now());
+
+  const platformFilterLabels = useMemo<Array<{ id: Exclude<PlatformId, 'all'>; label: string }>>(
+    () => [
+      { id: 'x', label: 'X' },
+      { id: 'youtube', label: 'YouTube' },
+      { id: 'instagram', label: 'Instagram' },
+      { id: 'facebook', label: 'Facebook' },
+      { id: 'tiktok', label: 'TikTok' },
+      { id: 'bilibili', label: 'Bilibili' },
+      { id: 'xiaohongshu', label: t('小红书', 'Xiaohongshu') },
+      { id: 'douyin', label: t('抖音', 'Douyin') },
+      { id: 'twitch', label: 'Twitch' },
+      { id: 'other', label: t('其他站点', 'Other') },
+    ],
+    [t]
+  );
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30000);
@@ -254,34 +308,34 @@ export const QueueView: React.FC<QueueViewProps> = ({
     let failedOnly = 0;
     let finished = 0;
 
-    for (const t of tasks) {
+    for (const item of tasks) {
       if (
-        t.status === 'queued' ||
-        t.status === 'downloading' ||
-        t.status === 'recording' ||
-        t.status === 'finalizing' ||
-        t.status === 'paused'
+        item.status === 'queued' ||
+        item.status === 'downloading' ||
+        item.status === 'recording' ||
+        item.status === 'finalizing' ||
+        item.status === 'paused'
       ) {
         active += 1;
       }
-      if (t.isLive || t.status === 'recording') live += 1;
-      if (t.status === 'completed') {
+      if (item.isLive || item.status === 'recording') live += 1;
+      if (item.status === 'completed') {
         completed += 1;
         finished += 1;
       }
-      if (t.status === 'failed') {
+      if (item.status === 'failed') {
         failed += 1;
         failedOnly += 1;
         finished += 1;
       }
-      if (t.status === 'canceled') {
+      if (item.status === 'canceled') {
         failed += 1;
         finished += 1;
       }
-      if (t.status === 'downloading' || t.status === 'queued') {
+      if (!item.isLive && (item.status === 'downloading' || item.status === 'queued')) {
         pausable += 1;
       }
-      if (t.status === 'paused') {
+      if (item.status === 'paused') {
         paused += 1;
       }
     }
@@ -301,48 +355,57 @@ export const QueueView: React.FC<QueueViewProps> = ({
 
   const platformTabs = useMemo(() => {
     const map = new Map<Exclude<PlatformId, 'all'>, number>();
-    for (const t of tasks) {
-      const p = (t.platform || detectPlatformId(t.url)) as Exclude<PlatformId, 'all'>;
+    for (const item of tasks) {
+      const p = (item.platform || detectPlatformId(item.url)) as Exclude<PlatformId, 'all'>;
       map.set(p, (map.get(p) || 0) + 1);
     }
-    return PLATFORM_FILTER_LABELS.filter((item) => map.has(item.id)).map((item) => ({
-      ...item,
-      count: map.get(item.id) || 0,
-    }));
-  }, [tasks]);
+    return platformFilterLabels
+      .filter((item) => map.has(item.id))
+      .map((item) => ({
+        ...item,
+        count: map.get(item.id) || 0,
+      }));
+  }, [tasks, platformFilterLabels]);
+
+  // Reset stale platformFilter automatically if all tasks of that platform were removed
+  useEffect(() => {
+    if (platformFilter !== 'all' && !platformTabs.some((pt) => pt.id === platformFilter)) {
+      setPlatformFilter('all');
+    }
+  }, [platformFilter, platformTabs]);
 
   const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return tasks.filter((t) => {
+    return tasks.filter((item) => {
       if (filter === 'active') {
         if (
-          t.status !== 'queued' &&
-          t.status !== 'downloading' &&
-          t.status !== 'recording' &&
-          t.status !== 'finalizing' &&
-          t.status !== 'paused'
+          item.status !== 'queued' &&
+          item.status !== 'downloading' &&
+          item.status !== 'recording' &&
+          item.status !== 'finalizing' &&
+          item.status !== 'paused'
         ) {
           return false;
         }
       } else if (filter === 'live') {
-        if (!t.isLive && t.status !== 'recording') return false;
+        if (!item.isLive && item.status !== 'recording') return false;
       } else if (filter === 'completed') {
-        if (t.status !== 'completed') return false;
+        if (item.status !== 'completed') return false;
       } else if (filter === 'failed') {
-        if (t.status !== 'failed' && t.status !== 'canceled') return false;
+        if (item.status !== 'failed' && item.status !== 'canceled') return false;
       }
 
       if (platformFilter !== 'all') {
-        const taskPlatform = t.platform || detectPlatformId(t.url);
+        const taskPlatform = item.platform || detectPlatformId(item.url);
         if (taskPlatform !== platformFilter) return false;
       }
 
       if (!q) return true;
       return (
-        t.title.toLowerCase().includes(q) ||
-        t.uploader.toLowerCase().includes(q) ||
-        t.url.toLowerCase().includes(q) ||
-        t.formatLabel.toLowerCase().includes(q)
+        item.title.toLowerCase().includes(q) ||
+        item.uploader.toLowerCase().includes(q) ||
+        item.url.toLowerCase().includes(q) ||
+        item.formatLabel.toLowerCase().includes(q)
       );
     });
   }, [tasks, filter, platformFilter, searchQuery]);
@@ -357,15 +420,15 @@ export const QueueView: React.FC<QueueViewProps> = ({
       if (errMsg) {
         onToast({
           tone: 'error',
-          title: '无法打开文件',
+          title: t('无法打开文件', 'Unable to open file'),
           description: errMsg,
         });
       }
     } catch (err: unknown) {
       onToast({
         tone: 'error',
-        title: '无法打开文件',
-        description: cleanIpcError(err),
+        title: t('无法打开文件', 'Unable to open file'),
+        description: cleanIpcError(err, lang),
       });
     }
   };
@@ -376,47 +439,63 @@ export const QueueView: React.FC<QueueViewProps> = ({
     } catch (err: unknown) {
       onToast({
         tone: 'error',
-        title: '在访达中定位失败',
-        description: cleanIpcError(err),
+        title: t('定位文件失败', 'Failed to reveal file'),
+        description: cleanIpcError(err, lang),
       });
     }
   };
 
   const handleCopyText = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      onToast({ tone: 'success', title: `已复制${label}` });
-    } catch {
-      onToast({ tone: 'error', title: `复制${label}失败` });
-    }
+    const ok = await copyToClipboard(text);
+    onToast({
+      tone: ok ? 'success' : 'error',
+      title: ok
+        ? t(`已复制${label}`, `Copied ${label}`)
+        : t(`复制${label}失败`, `Failed to copy ${label}`),
+    });
   };
 
   const handleConfirmCancel = async (task: DownloadTask) => {
     const res = await onConfirm({
-      title: '取消当前任务？',
-      description: `将中止「${task.title}」的下载并清理临时分片，之后仍可在列表中点击重试。`,
-      confirmLabel: '确认取消',
+      title: t('取消当前任务？', 'Cancel this task?'),
+      description: t(
+        `将中止「${task.title}」的下载并清理临时分片，之后仍可在列表中点击重试。`,
+        `This stops "${task.title}" and cleans up partial segments. You can still retry it later from the queue.`
+      ),
+      confirmLabel: t('确认取消', 'Cancel Task'),
       tone: 'danger',
     });
     if (!res.confirmed) return;
     try {
       await onCancel(task.id);
-      onToast({ tone: 'info', title: '任务已取消' });
+      onToast({ tone: 'info', title: t('任务已取消', 'Task canceled') });
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '取消任务失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('取消任务失败', 'Failed to cancel task'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
   const handleConfirmDelete = async (task: DownloadTask) => {
     const canTrashFile = task.status === 'completed' && Boolean(task.outputPath);
     const res = await onConfirm({
-      title: '移除任务记录？',
+      title: t('移除任务记录？', 'Remove task entry?'),
       description: canTrashFile
-        ? `默认仅移除「${task.title}」的列表记录，保留本地视频文件。如需同时清理磁盘文件，请勾选下方选项。`
-        : `将移除「${task.title}」的历史记录，此操作不删除已保存的本地文件。`,
-      confirmLabel: '移除记录',
+        ? t(
+            `默认仅移除「${task.title}」的列表记录，保留本地视频文件。如需同时清理磁盘文件，请勾选下方选项。`,
+            `Removes "${task.title}" from the list while keeping your local media file. Check below to also move the file to Trash.`
+          )
+        : t(
+            `将移除「${task.title}」的历史记录，此操作不删除已保存的本地文件。`,
+            `Removes "${task.title}" from history without deleting any local files.`
+          ),
+      confirmLabel: t('移除记录', 'Remove'),
       tone: 'danger',
-      checkboxLabel: canTrashFile ? '同时将本地文件移至废纸篓' : undefined,
+      checkboxLabel: canTrashFile
+        ? t('同时将本地文件移至废纸篓', 'Also move local file to Trash')
+        : undefined,
       checkboxDefaultChecked: false,
     });
     if (!res.confirmed) return;
@@ -424,26 +503,40 @@ export const QueueView: React.FC<QueueViewProps> = ({
       await onDelete(task.id, canTrashFile ? res.checkboxChecked : false);
       onToast({
         tone: 'info',
-        title: canTrashFile && res.checkboxChecked ? '已移除记录并将文件移至废纸篓' : '已移除任务记录',
+        title:
+          canTrashFile && res.checkboxChecked
+            ? t('已移除记录并将文件移至废纸篓', 'Removed entry and moved file to Trash')
+            : t('已移除任务记录', 'Task entry removed'),
       });
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '移除记录失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('移除记录失败', 'Failed to remove entry'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
   const handleConfirmClearFinished = async () => {
     const res = await onConfirm({
-      title: `清理 ${counts.finished} 条已结束记录？`,
-      description: '将清空列表中所有已完成、失败和已取消的任务记录。仅移除列表记录，不会删除任何本地文件。',
-      confirmLabel: '确认清理',
+      title: t(`清理 ${counts.finished} 条已结束记录？`, `Clear ${counts.finished} finished entries?`),
+      description: t(
+        '将清空列表中所有已完成、失败和已取消的任务记录。仅移除列表记录，不会删除任何本地文件。',
+        'Clears all completed, failed, and canceled entries from this list. No local files will be deleted.'
+      ),
+      confirmLabel: t('确认清理', 'Clear All'),
       tone: 'danger',
     });
     if (!res.confirmed) return;
     try {
       await onClearFinished();
-      onToast({ tone: 'success', title: '已清理全部已结束记录' });
+      onToast({ tone: 'success', title: t('已清理全部已结束记录', 'Cleared all finished entries') });
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '清理失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('清理失败', 'Failed to clear entries'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
@@ -458,7 +551,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
         onToast({ tone: 'info', title: successTitle });
       }
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: errorTitle, description: cleanIpcError(err) });
+      onToast({ tone: 'error', title: errorTitle, description: cleanIpcError(err, lang) });
     }
   };
 
@@ -467,10 +560,20 @@ export const QueueView: React.FC<QueueViewProps> = ({
       const count = await onRetryAllInterrupted();
       onToast({
         tone: 'success',
-        title: count > 0 ? `已重新入队 ${count} 个失败/中断任务` : '没有可重试的失败或中断任务',
+        title:
+          count > 0
+            ? t(
+                `已重新入队 ${count} 个失败/中断任务`,
+                `Re-queued ${count} failed or interrupted task(s)`
+              )
+            : t('没有可重试的失败或中断任务', 'No failed or interrupted tasks to retry'),
       });
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '批量重试失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('批量重试失败', 'Batch retry failed'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
@@ -491,7 +594,10 @@ export const QueueView: React.FC<QueueViewProps> = ({
             {t('任务与历史', 'Queue & History')}
           </h1>
           <p className="text-[12px] text-[var(--text-muted)] mt-0.5 truncate">
-            {t('管理并行下载、直播实时录像与本地归档文件', 'Manage parallel downloads, live recordings, and archived files')}
+            {t(
+              '管理并行下载、直播实时录像与本地归档文件',
+              'Manage parallel downloads, live recordings, and archived files'
+            )}
           </p>
         </div>
 
@@ -499,21 +605,33 @@ export const QueueView: React.FC<QueueViewProps> = ({
           {counts.pausable > 0 && (
             <button
               type="button"
-              onClick={() => void runTaskAction(onPauseAll, '全部暂停失败', '已暂停活动下载任务')}
+              onClick={() =>
+                void runTaskAction(
+                  onPauseAll,
+                  t('全部暂停失败', 'Failed to pause all'),
+                  t('已暂停活动下载任务', 'Paused active downloads')
+                )
+              }
               className="px-3.5 py-1.5 rounded-full bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[12px] font-medium text-[var(--text-primary)] flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
             >
               <Pause size={13} weight="fill" />
-              <span>全部暂停</span>
+              <span>{t('全部暂停', 'Pause All')}</span>
             </button>
           )}
           {counts.paused > 0 && (
             <button
               type="button"
-              onClick={() => void runTaskAction(onResumeAll, '全部继续失败', '已恢复暂停中的任务')}
+              onClick={() =>
+                void runTaskAction(
+                  onResumeAll,
+                  t('全部继续失败', 'Failed to resume all'),
+                  t('已恢复暂停中的任务', 'Resumed paused downloads')
+                )
+              }
               className="px-3.5 py-1.5 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white shadow-sm text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
             >
               <Play size={13} weight="fill" />
-              <span>全部继续</span>
+              <span>{t('全部继续', 'Resume All')}</span>
             </button>
           )}
           {counts.failed > 0 && (
@@ -523,7 +641,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
               className="px-3.5 py-1.5 rounded-full bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[12px] font-medium text-[var(--text-primary)] flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
             >
               <ArrowClockwise size={13} />
-              <span>重试失败/中断 ({counts.failed})</span>
+              <span>{t(`重试失败/中断 (${counts.failed})`, `Retry Failed (${counts.failed})`)}</span>
             </button>
           )}
           {counts.finished > 0 && (
@@ -533,7 +651,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
               className="px-3.5 py-1.5 rounded-full bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[12px] font-medium text-[var(--text-secondary)] flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
             >
               <Trash size={13} />
-              <span>清理已结束</span>
+              <span>{t('清理已结束', 'Clear Finished')}</span>
             </button>
           )}
         </div>
@@ -587,13 +705,13 @@ export const QueueView: React.FC<QueueViewProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索标题、主播或链接 (⌘F)"
+            placeholder={t('搜索标题、主播或链接 (⌘F)', 'Search title, creator, or URL (⌘F)')}
             className="w-full h-8 pl-8 pr-7 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-[12px] text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none transition-colors select-text"
           />
           {searchQuery && (
             <button
               type="button"
-              aria-label="清空搜索"
+              aria-label={t('清空搜索', 'Clear search')}
               onClick={() => setSearchQuery('')}
               className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
@@ -604,9 +722,11 @@ export const QueueView: React.FC<QueueViewProps> = ({
       </div>
 
       {/* Platform quick filter row */}
-      {(platformTabs.length > 1 || platformFilter !== 'all') && (
+      {platformTabs.length > 1 && (
         <div className="shrink-0 px-7 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 flex items-center gap-1.5 overflow-x-auto">
-          <span className="text-[11px] text-[var(--text-muted)] mr-1 shrink-0">平台筛选:</span>
+          <span className="text-[11px] text-[var(--text-muted)] mr-1 shrink-0">
+            {t('平台筛选:', 'Platform:')}
+          </span>
           <button
             type="button"
             onClick={() => setPlatformFilter('all')}
@@ -616,7 +736,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
                 : 'bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
-            全部平台 ({counts.all})
+            {t(`全部平台 (${counts.all})`, `All (${counts.all})`)}
           </button>
           {platformTabs.map((pt) => {
             const active = platformFilter === pt.id;
@@ -646,12 +766,20 @@ export const QueueView: React.FC<QueueViewProps> = ({
               <QueueIcon size={22} />
             </div>
             <div className="text-[14.5px] font-medium text-[var(--text-primary)]">
-              {searchQuery || platformFilter !== 'all' ? '未找到匹配的任务记录' : '暂无符合条件的任务'}
+              {searchQuery || platformFilter !== 'all'
+                ? t('未找到匹配的任务记录', 'No matching tasks found')
+                : t('暂无符合条件的任务', 'No tasks in this view')}
             </div>
             <p className="text-[12.5px] text-[var(--text-muted)]">
               {searchQuery || platformFilter !== 'all'
-                ? '请尝试更换关键词或切换上方状态/平台筛选'
-                : '你可以前往「链接解析」粘贴 X、YouTube、Instagram、Facebook、TikTok 或 Bilibili 链接'}
+                ? t(
+                    '请尝试更换关键词或切换上方状态/平台筛选',
+                    'Try another search term or switch the status and platform filters above'
+                  )
+                : t(
+                    '你可以前往「链接捕获」粘贴九大平台视频或直播链接开始下载',
+                    'Head to Capture to paste a video or live stream URL from any supported platform'
+                  )}
             </p>
             <div>
               {searchQuery || platformFilter !== 'all' ? (
@@ -663,7 +791,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
                   }}
                   className="px-4 py-2 rounded-lg bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[var(--text-primary)] text-[12.5px] font-medium transition-colors whitespace-nowrap"
                 >
-                  重置筛选条件
+                  {t('重置筛选条件', 'Reset Filters')}
                 </button>
               ) : (
                 <button
@@ -671,14 +799,14 @@ export const QueueView: React.FC<QueueViewProps> = ({
                   onClick={onGoCapture}
                   className="px-4 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12.5px] font-semibold transition-colors whitespace-nowrap"
                 >
-                  去解析新链接
+                  {t('去解析新链接', 'Capture New Link')}
                 </button>
               )}
             </div>
           </div>
         ) : (
           filteredTasks.map((task) => {
-            const badge = STATUS_BADGE[task.status];
+            const badge = getStatusBadge(task.status, lang);
             const showLogs = Boolean(expandedLogs[task.id]);
             const isRecording = task.status === 'recording';
             const isDownloading = task.status === 'downloading';
@@ -689,8 +817,8 @@ export const QueueView: React.FC<QueueViewProps> = ({
             const showProgressTrack = isDownloading || isFinalizing || isQueued || isPaused;
             const canDelete = !isLiveActive && !isQueued;
             const diagnosis =
-              task.status === 'failed' ? diagnoseTaskError(task.error) : null;
-            const platformTag = detectPlatformTag(task.url);
+              task.status === 'failed' ? diagnoseTaskError(task.error, lang) : null;
+            const platformTag = detectPlatformTag(task.url, lang);
 
             return (
               <motion.div
@@ -725,14 +853,15 @@ export const QueueView: React.FC<QueueViewProps> = ({
                             <span className="text-[11px] text-[var(--accent)] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] flex items-center gap-1 font-mono-tabular">
                               <Scissors size={11} />
                               <span>
-                                {task.clipStart || '00:00'} &gt; {task.clipEnd || '结尾'}
+                                {task.clipStart || '00:00'} &gt;{' '}
+                                {task.clipEnd || t('结尾', 'End')}
                               </span>
                             </span>
                           )}
                           {task.sponsorBlock && (
                             <span className="text-[11px] text-[var(--success-text)] px-1.5 py-0.5 rounded bg-[var(--success-soft)] flex items-center gap-1">
                               <ShieldCheck size={11} />
-                              <span>去广告</span>
+                              <span>{t('去广告', 'SponsorBlock')}</span>
                             </span>
                           )}
                           {task.uploader && (
@@ -741,7 +870,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
                             </span>
                           )}
                           <span className="text-[11px] text-[var(--text-muted)] font-mono-tabular">
-                            {formatRelativeTime(task.createdAt, now)}
+                            {formatRelativeTime(task.createdAt, now, lang)}
                           </span>
                         </div>
 
@@ -761,38 +890,46 @@ export const QueueView: React.FC<QueueViewProps> = ({
                             onClick={() =>
                               void runTaskAction(
                                 () => onStopAndSave(task.id),
-                                '停止录制失败',
-                                '正在安全封装录像，请稍候'
+                                t('停止录制失败', 'Failed to stop recording'),
+                                t(
+                                  '正在安全封装录像，请稍候',
+                                  'Safely finalizing recording, please wait'
+                                )
                               )
                             }
                             className="h-8 px-3 rounded-lg bg-[var(--live)] hover:bg-[var(--live-hover)] text-white shadow-sm text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
                           >
                             <StopCircle size={15} weight="fill" />
-                            <span>停止并保存</span>
+                            <span>{t('停止并保存', 'Stop & Save')}</span>
                           </button>
                         )}
 
                         {(isDownloading || isQueued) && (
                           <>
+                            {!task.isLive && (
+                              <button
+                                type="button"
+                                title={t('暂停任务', 'Pause task')}
+                                onClick={() =>
+                                  void runTaskAction(
+                                    () => onPause(task.id),
+                                    t('暂停任务失败', 'Failed to pause task')
+                                  )
+                                }
+                                className="h-8 px-2.5 rounded-lg bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[var(--text-primary)] text-[12px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap"
+                              >
+                                <Pause size={13} weight="fill" />
+                                <span>{t('暂停', 'Pause')}</span>
+                              </button>
+                            )}
                             <button
                               type="button"
-                              title="暂停任务"
-                              onClick={() =>
-                                void runTaskAction(() => onPause(task.id), '暂停任务失败')
-                              }
-                              className="h-8 px-2.5 rounded-lg bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[var(--text-primary)] text-[12px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap"
-                            >
-                              <Pause size={13} weight="fill" />
-                              <span>暂停</span>
-                            </button>
-                            <button
-                              type="button"
-                              title="取消任务"
+                              title={t('取消任务', 'Cancel task')}
                               onClick={() => void handleConfirmCancel(task)}
                               className="h-8 px-2.5 rounded-lg bg-[var(--bg-control)]/70 hover:bg-[var(--danger-soft)] text-[var(--text-secondary)] hover:text-[var(--danger-text)] text-[12px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap"
                             >
                               <XCircle size={14} />
-                              <span>取消</span>
+                              <span>{t('取消', 'Cancel')}</span>
                             </button>
                           </>
                         )}
@@ -801,12 +938,15 @@ export const QueueView: React.FC<QueueViewProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              void runTaskAction(() => onResume(task.id), '恢复任务失败')
+                              void runTaskAction(
+                                () => onResume(task.id),
+                                t('恢复任务失败', 'Failed to resume task')
+                              )
                             }
                             className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
                           >
                             <Play size={13} weight="fill" />
-                            <span>继续</span>
+                            <span>{t('继续', 'Resume')}</span>
                           </button>
                         )}
 
@@ -817,7 +957,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
                             className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
                           >
                             <Play size={13} weight="fill" />
-                            <span>播放</span>
+                            <span>{t('播放', 'Play')}</span>
                           </button>
                         )}
 
@@ -825,12 +965,15 @@ export const QueueView: React.FC<QueueViewProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              void runTaskAction(() => onRetry(task.id), '重试任务失败')
+                              void runTaskAction(
+                                () => onRetry(task.id),
+                                t('重试任务失败', 'Failed to retry task')
+                              )
                             }
                             className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
                           >
                             <ArrowClockwise size={13} weight="bold" />
-                            <span>重试</span>
+                            <span>{t('重试', 'Retry')}</span>
                           </button>
                         )}
                       </div>
@@ -861,37 +1004,52 @@ export const QueueView: React.FC<QueueViewProps> = ({
                             <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-[11.5px] text-[var(--text-muted)] font-mono-tabular">
                               <span>
                                 {isQueued
-                                  ? '等待并发槽位'
+                                  ? t('等待并发槽位', 'Waiting for slot')
                                   : isFinalizing
-                                    ? '正在合并与封装成片...'
+                                    ? t('正在合并与封装成片...', 'Merging and remuxing...')
                                     : `${(task.progress || 0).toFixed(1)}%`}
                               </span>
                               {task.downloadedBytes !== undefined && task.downloadedBytes >= 0 && (
                                 <span>
-                                  {formatBytes(task.downloadedBytes)}
-                                  {task.totalBytes ? ` / ${formatBytes(task.totalBytes)}` : ''}
+                                  {formatBytes(task.downloadedBytes, lang)}
+                                  {task.totalBytes ? ` / ${formatBytes(task.totalBytes, lang)}` : ''}
                                 </span>
                               )}
                               {task.fragmentCount !== undefined &&
                                 task.fragmentCount > 0 &&
                                 task.fragmentIndex !== undefined && (
                                   <span>
-                                    片段 {task.fragmentIndex}/{task.fragmentCount}
+                                    {t(
+                                      `片段 ${task.fragmentIndex}/${task.fragmentCount}`,
+                                      `Frag ${task.fragmentIndex}/${task.fragmentCount}`
+                                    )}
                                   </span>
                                 )}
                               {isDownloading && task.speed && (
                                 <span className="text-[var(--accent)]">{task.speed}</span>
                               )}
-                              {isDownloading && task.eta && <span>剩余 {task.eta}</span>}
+                              {isDownloading && task.eta && (
+                                <span>{t(`剩余 ${task.eta}`, `ETA ${task.eta}`)}</span>
+                              )}
                             </div>
                           </div>
                         )}
 
                         {isRecording && (
                           <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[12px] text-[var(--text-secondary)] font-mono-tabular">
-                            <span>已录制 {formatDuration(task.elapsedSeconds ?? 0)}</span>
+                            <span>
+                              {t(
+                                `已录制 ${formatDuration(task.elapsedSeconds ?? 0, lang)}`,
+                                `Recorded ${formatDuration(task.elapsedSeconds ?? 0, lang)}`
+                              )}
+                            </span>
                             {task.downloadedBytes !== undefined && task.downloadedBytes >= 0 && (
-                              <span>已写入 {formatBytes(task.downloadedBytes)}</span>
+                              <span>
+                                {t(
+                                  `已写入 ${formatBytes(task.downloadedBytes, lang)}`,
+                                  `Written ${formatBytes(task.downloadedBytes, lang)}`
+                                )}
+                              </span>
                             )}
                             {task.speed && <span className="text-[var(--accent)]">{task.speed}</span>}
                           </div>
@@ -900,7 +1058,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
                         {task.status === 'completed' && (
                           <div className="text-[11.5px] text-[var(--text-muted)] font-mono-tabular flex items-center gap-3 min-w-0">
                             {task.totalBytes !== undefined && task.totalBytes > 0 && (
-                              <span className="shrink-0">{formatBytes(task.totalBytes)}</span>
+                              <span className="shrink-0">{formatBytes(task.totalBytes, lang)}</span>
                             )}
                             <span
                               className="truncate select-text text-[var(--text-secondary)]"
@@ -944,9 +1102,11 @@ export const QueueView: React.FC<QueueViewProps> = ({
                         {task.status === 'completed' && (
                           <button
                             type="button"
-                            title="在访达中显示"
-                            aria-label="在访达中显示"
-                            onClick={() => void handleRevealInFinder(task.outputPath || task.outputDir)}
+                            title={t('在文件管理器中显示', 'Reveal File')}
+                            aria-label={t('在文件管理器中显示', 'Reveal File')}
+                            onClick={() =>
+                              void handleRevealInFinder(task.outputPath || task.outputDir)
+                            }
                             className="w-7 h-7 rounded-md bg-[var(--bg-control)]/70 hover:bg-[var(--bg-control-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
                           >
                             <FolderOpen size={14} />
@@ -955,9 +1115,11 @@ export const QueueView: React.FC<QueueViewProps> = ({
 
                         <button
                           type="button"
-                          title="复制源链接"
-                          aria-label="复制源链接"
-                          onClick={() => void handleCopyText(task.url, '源链接')}
+                          title={t('复制源链接', 'Copy Source URL')}
+                          aria-label={t('复制源链接', 'Copy Source URL')}
+                          onClick={() =>
+                            void handleCopyText(task.url, t('源链接', 'source URL'))
+                          }
                           className="w-7 h-7 rounded-md bg-[var(--bg-control)]/70 hover:bg-[var(--bg-control-hover)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
                         >
                           <Copy size={14} />
@@ -965,8 +1127,8 @@ export const QueueView: React.FC<QueueViewProps> = ({
 
                         <button
                           type="button"
-                          title="查看实时日志"
-                          aria-label="查看实时日志"
+                          title={t('查看实时日志', 'View Live Logs')}
+                          aria-label={t('查看实时日志', 'View Live Logs')}
                           onClick={() => toggleLogs(task.id)}
                           className={`w-7 h-7 rounded-md border flex items-center justify-center transition-colors ${
                             showLogs
@@ -980,8 +1142,8 @@ export const QueueView: React.FC<QueueViewProps> = ({
                         {canDelete && (
                           <button
                             type="button"
-                            title="删除记录"
-                            aria-label="删除记录"
+                            title={t('删除记录', 'Remove Entry')}
+                            aria-label={t('删除记录', 'Remove Entry')}
                             onClick={() => void handleConfirmDelete(task)}
                             className="w-7 h-7 rounded-md bg-[var(--bg-control)]/70 hover:bg-[var(--danger-soft)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--danger-text)] flex items-center justify-center transition-colors"
                           >
@@ -999,7 +1161,9 @@ export const QueueView: React.FC<QueueViewProps> = ({
                     <TaskLogDrawer
                       logs={task.logs}
                       isActive={isLiveActive}
-                      onCopyLogs={() => void handleCopyText(task.logs.join('\n'), '任务日志')}
+                      onCopyLogs={() =>
+                        void handleCopyText(task.logs.join('\n'), t('任务日志', 'task logs'))
+                      }
                     />
                   )}
                 </AnimatePresence>

@@ -448,6 +448,15 @@ export interface ExtractTranscriptPayload {
   ephemeralCookieFile?: string;
 }
 
+export interface SaveTranscriptPayload {
+  content: string;
+  format: TranscriptFormat;
+  title: string;
+  language?: string;
+  outputDir: string;
+  platform?: PlatformId;
+}
+
 export interface TranscriptResult {
   language: string;
   cueCount: number;
@@ -479,8 +488,10 @@ export interface XCastAPI {
   parseUrl: (url: string, overrideSettings?: ParseOverrideSettings) => Promise<MediaInfo>;
   parsePlaylist: (url: string, overrideSettings?: ParseOverrideSettings) => Promise<PlaylistInfo>;
   extractTranscript: (payload: ExtractTranscriptPayload) => Promise<TranscriptResult>;
+  saveTranscript: (payload: SaveTranscriptPayload) => Promise<{ savedPath: string }>;
   cancelParse: () => Promise<void>;
   enqueueBatch: (payload: BatchEnqueuePayload) => Promise<BatchEnqueueResult>;
+  notifyRendererReady: () => Promise<void>;
 
   listTasks: () => Promise<DownloadTask[]>;
   startDownload: (payload: StartDownloadPayload) => Promise<DownloadTask>;
@@ -520,4 +531,5 @@ export interface XCastAPI {
   onTrayAction: (listener: (event: TrayActionEvent) => void) => () => void;
   onAppUpdateStatus: (listener: (state: AppUpdateState) => void) => () => void;
   onExtensionCapture: (listener: (event: ExtensionCaptureEvent) => void) => () => void;
+  onSettingsUpdated: (listener: (settings: AppSettings) => void) => () => void;
 }

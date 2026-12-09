@@ -4,7 +4,7 @@ const DEFAULT_BRIDGE_PORT = 47821;
 const DEFAULT_INCLUDE_COOKIES = true;
 const MAX_COOKIES_BYTES = 500 * 1024;
 const HEALTH_TIMEOUT_MS = 2500;
-const CAPTURE_TIMEOUT_MS = 7000;
+const CAPTURE_TIMEOUT_MS = 12000;
 
 const MENU_PREVIEW_ID = 'xcast-send-preview';
 const MENU_DIRECT_ID = 'xcast-direct-download';
@@ -70,7 +70,11 @@ function normalizePort(value) {
 }
 
 function normalizeToken(value) {
-  return typeof value === 'string' ? value.trim() : '';
+  const cleaned = typeof value === 'string' ? value.trim() : '';
+  if (/^[a-fA-F0-9]{16,128}$/.test(cleaned)) {
+    return cleaned.toLowerCase();
+  }
+  return cleaned;
 }
 
 function buildBridgeUrl(port, pathname) {
@@ -147,16 +151,32 @@ function getBaseSiteDomains(hostname) {
   if (h === 'instagram.com' || h.endsWith('.instagram.com') || h === 'instagr.am') {
     return ['instagram.com'];
   }
-  if (h === 'facebook.com' || h.endsWith('.facebook.com') || h === 'fb.watch' || h === 'fb.com') {
+  if (
+    h === 'facebook.com' ||
+    h.endsWith('.facebook.com') ||
+    h === 'fb.watch' ||
+    h === 'fb.com' ||
+    h.endsWith('.fb.com')
+  ) {
     return ['facebook.com'];
   }
   if (h === 'tiktok.com' || h.endsWith('.tiktok.com')) {
     return ['tiktok.com'];
   }
-  if (h === 'bilibili.com' || h.endsWith('.bilibili.com') || h === 'b23.tv') {
+  if (
+    h === 'bilibili.com' ||
+    h.endsWith('.bilibili.com') ||
+    h === 'b23.tv' ||
+    h === 'bili2233.cn'
+  ) {
     return ['bilibili.com'];
   }
-  if (h === 'xiaohongshu.com' || h.endsWith('.xiaohongshu.com') || h === 'xhslink.com') {
+  if (
+    h === 'xiaohongshu.com' ||
+    h.endsWith('.xiaohongshu.com') ||
+    h === 'xhslink.com' ||
+    h.endsWith('.xhslink.com')
+  ) {
     return ['xiaohongshu.com'];
   }
   if (h === 'douyin.com' || h.endsWith('.douyin.com') || h === 'iesdouyin.com' || h.endsWith('.iesdouyin.com')) {
@@ -289,18 +309,26 @@ async function fetchWithTimeout(url, options, timeoutMs) {
   }
 }
 
-async function checkBridgeHealth(portOverride) {
+async function checkBridgeHealth(portOverride, tokenOverride) {
   const settings = await getStoredSettings();
   const port =
     portOverride !== undefined
       ? normalizePort(portOverride)
       : settings.bridgePort;
+  const token =
+    tokenOverride !== undefined
+      ? normalizeToken(tokenOverride)
+      : settings.bridgeToken;
   const healthUrl = buildBridgeUrl(port, '/health');
+  const headers = {};
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
 
   try {
     const response = await fetchWithTimeout(
       healthUrl,
-      { method: 'GET' },
+      { method: 'GET', headers },
       HEALTH_TIMEOUT_MS
     );
 
@@ -327,6 +355,7 @@ async function checkBridgeHealth(portOverride) {
       app: data.app,
       version: typeof data.version === 'string' ? data.version : '',
       requiresToken: Boolean(data.requiresToken),
+      tokenValid: typeof data.tokenValid === 'boolean' ? data.tokenValid : undefined,
     };
   } catch {
     return {
@@ -453,7 +482,15 @@ async function sendToXCast(options) {
       cookieCount,
       port,
     };
-  } catch {
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      return {
+        ok: false,
+        code: 'TIMEOUT',
+        error: '请求处理较慢，请在 XCast 队列中查看',
+      };
+    }
+
     let fallbackLaunched = false;
     let protocolUrl = '';
     if (allowProtocolFallback) {
@@ -548,6 +585,19 @@ chrome.runtime.onStartup.addListener(() => {
   registerContextMenus();
 });
 
+function resolveContextMenuTargetUrl(info, tab) {
+  if (info && isSupportedHttpUrl(info.linkUrl)) {
+    return info.linkUrl.trim();
+  }
+  if (info && isSupportedHttpUrl(info.pageUrl)) {
+    return info.pageUrl.trim();
+  }
+  if (tab && isSupportedHttpUrl(tab.url)) {
+    return tab.url.trim();
+  }
+  return '';
+}
+
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (
     info.menuItemId !== MENU_PREVIEW_ID &&
@@ -556,11 +606,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     return;
   }
 
-  const targetUrl =
-    info.linkUrl || info.srcUrl || info.pageUrl || (tab && tab.url) || '';
+  const targetUrl = resolveContextMenuTargetUrl(info, tab);
   const autoDownload = info.menuItemId === MENU_DIRECT_ID;
+  const usedLinkUrl = isSupportedHttpUrl(info.linkUrl);
   const pageTitle =
-    info.linkUrl && tab && info.linkUrl !== tab.url
+    usedLinkUrl && tab && info.linkUrl.trim() !== tab.url
       ? (info.selectionText || '').trim()
       : (tab && tab.title) || '';
 
@@ -577,6 +627,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         ? '已交由 XCast 按最高画质开始下载'
         : '已发送至 XCast 预览解析';
     notifyTabIfAvailable(tab && tab.id, 'success', successText);
+  } else if (result.code === 'TIMEOUT') {
+    flashBadge('...', '#F59E0B');
+    notifyTabIfAvailable(tab && tab.id, 'warning', result.error);
   } else if (result.code === 'CLIENT_OFFLINE') {
     flashBadge('!', '#F59E0B');
     notifyTabIfAvailable(tab && tab.id, 'warning', result.error);
@@ -595,7 +648,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'XCAST_HEALTH') {
-    checkBridgeHealth(message.port)
+    checkBridgeHealth(message.port, message.token)
       .then((res) => sendResponse(res))
       .catch(() =>
         sendResponse({

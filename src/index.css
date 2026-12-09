@@ -145,6 +145,19 @@ html[data-theme="dark"] {
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
 }
 
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg-canvas: #1C1E23;
+    --bg-sidebar: rgba(22, 24, 29, 0.72);
+    --bg-surface: #252830;
+    --bg-subtle: #1A1D23;
+    --text-primary: #F5F5F7;
+    --text-secondary: #D4D8E2;
+    --text-muted: #98A0AE;
+  }
+}
+
 @media (prefers-reduced-transparency: reduce) {
   :root,
   html[data-theme="light"] {

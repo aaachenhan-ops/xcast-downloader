@@ -46,6 +46,7 @@ import {
   PlayCircle,
 } from '@phosphor-icons/react';
 import {
+  AppLanguage,
   AppSettings,
   AudioFormat,
   BatchEnqueueResult,
@@ -93,6 +94,7 @@ interface CaptureViewProps {
   env: EnvironmentInfo | null;
   tasks: DownloadTask[];
   urlInputRef: React.RefObject<HTMLInputElement | null>;
+  focusSingleUrlRef: React.MutableRefObject<(() => void) | null>;
   externalRequest: CaptureExternalRequest | null;
   primaryActionRef: React.MutableRefObject<(() => void) | null>;
   onSaveSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
@@ -109,6 +111,8 @@ type FormatChoice =
   | { kind: 'audio' }
   | { kind: 'format'; format: MediaFormat };
 
+const MAX_BATCH_PER_SUBMIT = 100;
+
 function normalizeCompareUrl(url: string): string {
   return url.trim().replace(/\/+$/, '').toLowerCase();
 }
@@ -121,85 +125,132 @@ interface PlatformOption {
   tip: string;
 }
 
-const PLATFORM_OPTIONS: PlatformOption[] = [
-  {
-    id: 'all',
-    label: '全部支持',
-    placeholder: '粘贴 X / YouTube / Instagram / Facebook / TikTok / Bilibili 链接或分享文案 (⌘L)',
-    examples: ['x.com/...', 'youtube.com/watch?v=...', 'instagram.com/reel/...', 'tiktok.com/@.../video/...', 'bilibili.com/video/BV...'],
-    tip: '自动识别平台与播放列表，支持手机 App 分享文案直接粘贴与追踪参数清洗',
-  },
-  {
-    id: 'x',
-    label: 'X / Twitter',
-    placeholder: '粘贴 x.com 直播 (broadcasts)、推文视频 (status) 或 Spaces 音频链接',
-    examples: ['x.com/i/broadcasts/...', 'x.com/.../status/...', 'x.com/i/spaces/...'],
-    tip: '支持 1080p 原画流、Spaces 音频与直播实时追录；遇受限推文可切换浏览器凭证',
-  },
-  {
-    id: 'youtube',
-    label: 'YouTube',
-    placeholder: '粘贴 youtube.com/watch?v=...、youtu.be/...、Shorts 或播放列表链接',
-    examples: ['youtube.com/watch?v=...', 'youtu.be/...', 'youtube.com/shorts/...', 'youtube.com/playlist?list=...'],
-    tip: '支持 4K/2K/60fps 画质、合集选集批量下载、章节标签与 SponsorBlock 自动跳过广告',
-  },
-  {
-    id: 'instagram',
-    label: 'Instagram',
-    placeholder: '粘贴 instagram.com/reel/...、/p/... 帖子视频或 /stories/... 链接',
-    examples: ['instagram.com/reel/...', 'instagram.com/p/...', 'instagram.com/stories/...'],
-    tip: 'Reels 与多图视频自动提取最高画质 MP4；私密帖或 Stories 建议开启扩展/浏览器 Cookie',
-  },
-  {
-    id: 'facebook',
-    label: 'Facebook',
-    placeholder: '粘贴 facebook.com/watch?v=...、/reel/... 或 fb.watch/... 链接',
-    examples: ['facebook.com/watch?v=...', 'facebook.com/reel/...', 'fb.watch/...'],
-    tip: '支持公开视频、Reels 与高清源流探测；若遇登录墙请配合浏览器 Cookie 使用',
-  },
-  {
-    id: 'tiktok',
-    label: 'TikTok',
-    placeholder: '粘贴 tiktok.com/@user/video/... 或分享短链 (支持直接粘贴口令文本)',
-    examples: ['tiktok.com/@.../video/...', 'vm.tiktok.com/...'],
-    tip: '自动优先抓取无水印原始高清视频流，并自动剔除分享追踪参数',
-  },
-  {
-    id: 'bilibili',
-    label: 'Bilibili',
-    placeholder: '粘贴 bilibili.com/video/BV...、b23.tv/... 短链或分 P 合集分享文案',
-    examples: ['bilibili.com/video/BV...', 'b23.tv/...', 'bilibili.com/video/BV...?p=1'],
-    tip: '支持多 P 选集拆包、高清封面提取与 XML 弹幕/字幕下载；大会员清晰度需登录态 Cookie',
-  },
-  {
-    id: 'xiaohongshu',
-    label: '小红书',
-    placeholder: '粘贴 xiaohongshu.com/explore/... 或手机端 xhslink.com 分享口令文案',
-    examples: ['xiaohongshu.com/explore/...', 'xhslink.com/...'],
-    tip: '自动保留关键 xsec_token 并去除追踪参数；高清无水印笔记建议通过扩展直传 Cookie',
-  },
-  {
-    id: 'douyin',
-    label: '抖音',
-    placeholder: '粘贴 douyin.com/video/... 或 v.douyin.com 分享口令文本',
-    examples: ['douyin.com/video/...', 'v.douyin.com/...'],
-    tip: '支持直接粘贴手机 App 分享整段文案；网页端风控严格时建议使用伴生扩展直传登录态',
-  },
-  {
-    id: 'twitch',
-    label: 'Twitch',
-    placeholder: '粘贴 twitch.tv/videos/... 回放、clips.twitch.tv/... 或直播间链接',
-    examples: ['twitch.tv/videos/...', 'clips.twitch.tv/...', 'twitch.tv/<channel>'],
-    tip: '支持 1080p60 原画 VOD 回放、Clips 精彩剪辑与正在进行的直播实时录制',
-  },
-];
-
-const AUDIO_FORMAT_OPTIONS: Array<{ id: AudioFormat; label: string; desc: string }> = [
-  { id: 'm4a', label: 'M4A', desc: '原生 AAC' },
-  { id: 'mp3', label: 'MP3', desc: '通用兼容' },
-  { id: 'flac', label: 'FLAC', desc: '无损压缩' },
-  { id: 'wav', label: 'WAV', desc: '无损母带' },
-];
+function getPlatformOptions(lang: AppLanguage): PlatformOption[] {
+  const isEn = lang === 'en';
+  return [
+    {
+      id: 'all',
+      label: isEn ? 'All Sites' : '全部支持',
+      placeholder: isEn
+        ? 'Paste a link or share text from X, YouTube, IG, FB, TikTok, Bilibili... (⌘L)'
+        : '粘贴 X / YouTube / Instagram / Facebook / TikTok / Bilibili 链接或分享文案 (⌘L)',
+      examples: [
+        'x.com/...',
+        'youtube.com/watch?v=...',
+        'instagram.com/reel/...',
+        'tiktok.com/@.../video/...',
+        'bilibili.com/video/BV...',
+      ],
+      tip: isEn
+        ? 'Auto-detects platform and playlists, strips tracking parameters, and extracts links from mobile share text'
+        : '自动识别平台与播放列表，支持手机 App 分享文案直接粘贴与追踪参数清洗',
+    },
+    {
+      id: 'x',
+      label: 'X / Twitter',
+      placeholder: isEn
+        ? 'Paste an x.com broadcast, post video (/status/), or Spaces audio URL'
+        : '粘贴 x.com 直播 (broadcasts)、推文视频 (status) 或 Spaces 音频链接',
+      examples: ['x.com/i/broadcasts/...', 'x.com/.../status/...', 'x.com/i/spaces/...'],
+      tip: isEn
+        ? 'Supports 1080p original streams, Spaces audio, and live recording. Use cookies for age-restricted posts.'
+        : '支持 1080p 原画流、Spaces 音频与直播实时追录；遇受限推文可切换浏览器凭证',
+    },
+    {
+      id: 'youtube',
+      label: 'YouTube',
+      placeholder: isEn
+        ? 'Paste youtube.com/watch?v=..., youtu.be/..., Shorts, or playlist URL'
+        : '粘贴 youtube.com/watch?v=...、youtu.be/...、Shorts 或播放列表链接',
+      examples: [
+        'youtube.com/watch?v=...',
+        'youtu.be/...',
+        'youtube.com/shorts/...',
+        'youtube.com/playlist?list=...',
+      ],
+      tip: isEn
+        ? 'Supports 4K/2K/60fps streams, playlist picker, chapter markers, AI transcripts, and SponsorBlock'
+        : '支持 4K/2K/60fps 画质、合集选集批量下载、章节标签与 SponsorBlock 自动跳过广告',
+    },
+    {
+      id: 'instagram',
+      label: 'Instagram',
+      placeholder: isEn
+        ? 'Paste instagram.com/reel/..., /p/... video post, or /stories/... URL'
+        : '粘贴 instagram.com/reel/...、/p/... 帖子视频或 /stories/... 链接',
+      examples: ['instagram.com/reel/...', 'instagram.com/p/...', 'instagram.com/stories/...'],
+      tip: isEn
+        ? 'Extracts highest-quality MP4 for Reels and posts. Use extension or browser cookies for Stories.'
+        : 'Reels 与多图视频自动提取最高画质 MP4；私密帖或 Stories 建议开启扩展/浏览器 Cookie',
+    },
+    {
+      id: 'facebook',
+      label: 'Facebook',
+      placeholder: isEn
+        ? 'Paste facebook.com/watch?v=..., /reel/..., or fb.watch/... URL'
+        : '粘贴 facebook.com/watch?v=...、/reel/... 或 fb.watch/... 链接',
+      examples: ['facebook.com/watch?v=...', 'facebook.com/reel/...', 'fb.watch/...'],
+      tip: isEn
+        ? 'Supports public videos, Reels, and HD streams. Use browser cookies when a login wall appears.'
+        : '支持公开视频、Reels 与高清源流探测；若遇登录墙请配合浏览器 Cookie 使用',
+    },
+    {
+      id: 'tiktok',
+      label: 'TikTok',
+      placeholder: isEn
+        ? 'Paste tiktok.com/@user/video/... or mobile share text'
+        : '粘贴 tiktok.com/@user/video/... 或分享短链 (支持直接粘贴口令文本)',
+      examples: ['tiktok.com/@.../video/...', 'vm.tiktok.com/...'],
+      tip: isEn
+        ? 'Automatically prioritizes watermark-free original streams and strips tracking parameters'
+        : '自动优先抓取无水印原始高清视频流，并自动剔除分享追踪参数',
+    },
+    {
+      id: 'bilibili',
+      label: 'Bilibili',
+      placeholder: isEn
+        ? 'Paste bilibili.com/video/BV..., b23.tv/... short link, or multi-part share text'
+        : '粘贴 bilibili.com/video/BV...、b23.tv/... 短链或分 P 合集分享文案',
+      examples: ['bilibili.com/video/BV...', 'b23.tv/...', 'bilibili.com/video/BV...?p=1'],
+      tip: isEn
+        ? 'Supports multi-part episode picking, cover art, and XML danmaku/subtitles. Cookies unlock 1080P60/4K.'
+        : '支持多 P 选集拆包、高清封面提取与 XML 弹幕/字幕下载；大会员清晰度需登录态 Cookie',
+    },
+    {
+      id: 'xiaohongshu',
+      label: isEn ? 'Xiaohongshu' : '小红书',
+      placeholder: isEn
+        ? 'Paste xiaohongshu.com/explore/... or xhslink.com mobile share text'
+        : '粘贴 xiaohongshu.com/explore/... 或手机端 xhslink.com 分享口令文案',
+      examples: ['xiaohongshu.com/explore/...', 'xhslink.com/...'],
+      tip: isEn
+        ? 'Preserves required xsec_token while stripping trackers. Use extension cookies for HD notes.'
+        : '自动保留关键 xsec_token 并去除追踪参数；高清无水印笔记建议通过扩展直传 Cookie',
+    },
+    {
+      id: 'douyin',
+      label: isEn ? 'Douyin' : '抖音',
+      placeholder: isEn
+        ? 'Paste douyin.com/video/... or v.douyin.com mobile share text'
+        : '粘贴 douyin.com/video/... 或 v.douyin.com 分享口令文本',
+      examples: ['douyin.com/video/...', 'v.douyin.com/...'],
+      tip: isEn
+        ? 'Supports pasting full mobile share text. Use the companion extension when web anti-bot triggers.'
+        : '支持直接粘贴手机 App 分享整段文案；网页端风控严格时建议使用伴生扩展直传登录态',
+    },
+    {
+      id: 'twitch',
+      label: 'Twitch',
+      placeholder: isEn
+        ? 'Paste twitch.tv/videos/... VOD, clips.twitch.tv/..., or live channel URL'
+        : '粘贴 twitch.tv/videos/... 回放、clips.twitch.tv/... 或直播间链接',
+      examples: ['twitch.tv/videos/...', 'clips.twitch.tv/...', 'twitch.tv/<channel>'],
+      tip: isEn
+        ? 'Supports 1080p60 VOD replays, Clips, and live stream recording'
+        : '支持 1080p60 原画 VOD 回放、Clips 精彩剪辑与正在进行的直播实时录制',
+    },
+  ];
+}
 
 function renderPlatformIcon(platform: PlatformId, size = 14) {
   switch (platform) {
@@ -228,14 +279,24 @@ function renderPlatformIcon(platform: PlatformId, size = 14) {
 
 function parseSelectionRange(expr: string, maxIndex: number): Set<number> {
   const result = new Set<number>();
-  const parts = expr.split(/[,，\s]+/).map((p) => p.trim()).filter(Boolean);
+  if (maxIndex < 1) return result;
+  const parts = expr
+    .split(/[,，\s]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
   for (const part of parts) {
     const rangeMatch = part.match(/^(\d+)\s*[-~到至]\s*(\d+)$/);
     if (rangeMatch) {
-      const start = Math.max(1, Number(rangeMatch[1]));
-      const end = Math.min(maxIndex, Number(rangeMatch[2]));
-      for (let i = Math.min(start, end); i <= Math.max(start, end); i += 1) {
-        result.add(i);
+      const a = Number(rangeMatch[1]);
+      const b = Number(rangeMatch[2]);
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
+      const start = Math.max(1, lo);
+      const end = Math.min(maxIndex, hi);
+      if (start <= end) {
+        for (let i = start; i <= end; i += 1) {
+          result.add(i);
+        }
       }
       continue;
     }
@@ -250,21 +311,61 @@ function parseSelectionRange(expr: string, maxIndex: number): Set<number> {
 }
 
 function looksLikePlaylistUrl(url: string): boolean {
-  return /[?&]list=|\/playlist\b|\/sets\b|\/collections\b|\/favlist\b|[?&]p=\d+/i.test(url);
+  return /[?&]list=|\/playlist\b|\/sets\b|\/collections\b|\/favlist\b|\/list\/|\/medialist\/play\/|\/bangumi\/play\/ss|[?&]p=\d+/i.test(
+    url
+  );
 }
 
-const QUALITY_PRESETS: Array<{ id: QualityPreset; label: string }> = [
-  { id: 'best', label: '最高画质' },
-  { id: '1080p', label: '1080p 上限' },
-  { id: '720p', label: '720p 上限' },
-  { id: 'audio', label: '仅音频' },
-];
+function parseClipTimestamp(raw: string): { valid: boolean; seconds: number; error?: 'format' | 'range' } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { valid: true, seconds: 0 };
+  if (!/^\d{1,2}:\d{2}(?::\d{2})?$/.test(trimmed)) {
+    return { valid: false, seconds: 0, error: 'format' };
+  }
+  const parts = trimmed.split(':').map((n) => Number.parseInt(n, 10));
+  if (parts.length === 2) {
+    if (parts[1] >= 60) return { valid: false, seconds: 0, error: 'range' };
+    return { valid: true, seconds: parts[0] * 60 + parts[1] };
+  }
+  if (parts[1] >= 60 || parts[2] >= 60) {
+    return { valid: false, seconds: 0, error: 'range' };
+  }
+  return { valid: true, seconds: parts[0] * 3600 + parts[1] * 60 + parts[2] };
+}
+
+function formatClockFromSec(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
+}
+
+function pickDefaultFormatChoice(result: MediaInfo, preferH264: boolean): FormatChoice {
+  if (result.formats.length > 0) {
+    if (preferH264 && !result.isAudioOnlySource) {
+      const h264Match = result.formats.find(
+        (f) => f.hasVideo && !f.isWatermarked && f.codecLabel === 'H.264'
+      );
+      if (h264Match) {
+        return { kind: 'format', format: h264Match };
+      }
+    }
+    return { kind: 'format', format: result.formats[0] };
+  }
+  if (result.isAudioOnlySource) {
+    return { kind: 'audio' };
+  }
+  return { kind: 'auto' };
+}
 
 export const CaptureView: React.FC<CaptureViewProps> = ({
   settings,
   env,
   tasks,
   urlInputRef,
+  focusSingleUrlRef,
   externalRequest,
   primaryActionRef,
   onSaveSettings,
@@ -273,7 +374,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   onOpenSettings,
   onToast,
 }) => {
-  const { isEn, t } = useI18n();
+  const { lang, isEn, t } = useI18n();
   const [mode, setMode] = useState<CaptureMode>('single');
   const [selectedPlatform, setSelectedPlatform] = useState<PlatformId>('all');
 
@@ -287,6 +388,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [thumbFailed, setThumbFailed] = useState(false);
   const [ephemeralCookieFile, setEphemeralCookieFile] = useState<string | null>(null);
+  const ephemeralCookieUrlRef = useRef<string | null>(null);
 
   // Per-download pro overrides (reset from settings on each parsed media)
   const [showProOptions, setShowProOptions] = useState(false);
@@ -303,11 +405,11 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   );
   const [overrideSaveThumbnail, setOverrideSaveThumbnail] = useState<boolean>(false);
 
-  // Playlist / Multi-part drawer state
+  // Playlist / Multi-part drawer state (keyed by entry.index)
   const [playlistLoading, setPlaylistLoading] = useState(false);
   const [playlistInfo, setPlaylistInfo] = useState<PlaylistInfo | null>(null);
   const [playlistError, setPlaylistError] = useState<string | null>(null);
-  const [selectedEntryUrls, setSelectedEntryUrls] = useState<string[]>([]);
+  const [selectedEntryIndices, setSelectedEntryIndices] = useState<number[]>([]);
   const [playlistRangeInput, setPlaylistRangeInput] = useState('');
   const [playlistSubfolder, setPlaylistSubfolder] = useState(true);
   const [playlistPreset, setPlaylistPreset] = useState<QualityPreset>('best');
@@ -329,8 +431,47 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   const [lastBatchResult, setLastBatchResult] = useState<BatchEnqueueResult | null>(null);
 
+  // Independent request sequence counters to prevent stale async overwrites
   const parseSeqRef = useRef(0);
+  const playlistSeqRef = useRef(0);
+  const transcriptSeqRef = useRef(0);
   const lastHandledRequestIdRef = useRef<number>(0);
+
+  const platformOptions = useMemo(() => getPlatformOptions(lang), [lang]);
+
+  const audioFormatOptions = useMemo<Array<{ id: AudioFormat; label: string; desc: string }>>(
+    () => [
+      { id: 'm4a', label: 'M4A', desc: t('原生 AAC', 'Native AAC') },
+      { id: 'mp3', label: 'MP3', desc: t('通用兼容', 'Universal') },
+      { id: 'flac', label: 'FLAC', desc: t('无损压缩', 'Lossless') },
+      { id: 'wav', label: 'WAV', desc: t('无损母带', 'Uncompressed') },
+    ],
+    [t]
+  );
+
+  const qualityPresets = useMemo<Array<{ id: QualityPreset; label: string }>>(
+    () => [
+      { id: 'best', label: t('最高画质', 'Best') },
+      { id: '1080p', label: t('1080p 上限', 'Max 1080p') },
+      { id: '720p', label: t('720p 上限', 'Max 720p') },
+      { id: 'audio', label: t('仅音频', 'Audio Only') },
+    ],
+    [t]
+  );
+
+  // Wire Cmd+L focus handler (automatically switches back from Batch mode)
+  useEffect(() => {
+    focusSingleUrlRef.current = () => {
+      setMode('single');
+      window.requestAnimationFrame(() => {
+        urlInputRef.current?.focus();
+        urlInputRef.current?.select();
+      });
+    };
+    return () => {
+      focusSingleUrlRef.current = null;
+    };
+  }, [focusSingleUrlRef, urlInputRef]);
 
   useEffect(() => {
     setLiveFromStart(settings.liveFromStart);
@@ -354,37 +495,133 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   ]);
 
   const detectedInputPlatform = useMemo(() => {
-    if (!urlInput.trim()) return null;
-    const p = detectPlatformId(urlInput);
+    const clean = extractCleanUrlFromShareText(urlInput);
+    if (!clean) return null;
+    const p = detectPlatformId(clean);
     return p === 'other' ? null : p;
   }, [urlInput]);
 
+  // Auto-sync selectedPlatform when urlInput detects a platform, while allowing manual clicks afterwards
+  useEffect(() => {
+    if (detectedInputPlatform) {
+      setSelectedPlatform(detectedInputPlatform);
+    }
+  }, [detectedInputPlatform]);
+
   const activePlatformOption = useMemo(() => {
-    const key = detectedInputPlatform || selectedPlatform;
-    return PLATFORM_OPTIONS.find((p) => p.id === key) || PLATFORM_OPTIONS[0];
-  }, [detectedInputPlatform, selectedPlatform]);
+    return platformOptions.find((p) => p.id === selectedPlatform) || platformOptions[0];
+  }, [platformOptions, selectedPlatform]);
 
   const effectiveOutputDir = userPickedOutputDir ?? settings.downloadDir;
 
   const batchExtracted = useMemo(() => extractUrlsFromText(batchText), [batchText]);
 
+  const isAudioSelection = useMemo(() => {
+    if (!mediaInfo) return false;
+    if (selectedChoice.kind === 'audio' || mediaInfo.isAudioOnlySource) return true;
+    if (selectedChoice.kind === 'format') {
+      return Boolean(selectedChoice.format.audioOnly || !selectedChoice.format.hasVideo);
+    }
+    return false;
+  }, [mediaInfo, selectedChoice]);
+
+  const clipValidation = useMemo<{
+    error: string | null;
+    emptyNotice: boolean;
+  }>(() => {
+    if (!clipEnabled || mediaInfo?.isLive) {
+      return { error: null, emptyNotice: false };
+    }
+    const startTrim = clipStart.trim();
+    const endTrim = clipEnd.trim();
+    if (!startTrim && !endTrim) {
+      return { error: null, emptyNotice: true };
+    }
+
+    const parsedStart = parseClipTimestamp(startTrim);
+    if (!parsedStart.valid) {
+      return {
+        error:
+          parsedStart.error === 'range'
+            ? t('起始时间的分钟/秒数不能超过 59', 'Start time minutes and seconds must be under 60')
+            : t(
+                '起始时间格式无效，请使用 MM:SS 或 HH:MM:SS（例如 00:15）',
+                'Invalid start time. Use MM:SS or HH:MM:SS (e.g. 00:15).'
+              ),
+        emptyNotice: false,
+      };
+    }
+
+    const parsedEnd = parseClipTimestamp(endTrim);
+    if (!parsedEnd.valid) {
+      return {
+        error:
+          parsedEnd.error === 'range'
+            ? t('结束时间的分钟/秒数不能超过 59', 'End time minutes and seconds must be under 60')
+            : t(
+                '结束时间格式无效，请使用 MM:SS 或 HH:MM:SS（例如 01:30）',
+                'Invalid end time. Use MM:SS or HH:MM:SS (e.g. 01:30).'
+              ),
+        emptyNotice: false,
+      };
+    }
+
+    if (endTrim && parsedEnd.seconds <= 0) {
+      return {
+        error: t('结束时间必须大于 00:00', 'End time must be greater than 00:00'),
+        emptyNotice: false,
+      };
+    }
+
+    if (startTrim && endTrim && parsedEnd.seconds <= parsedStart.seconds) {
+      return {
+        error: t('结束时间必须大于起始时间', 'End time must be greater than start time'),
+        emptyNotice: false,
+      };
+    }
+
+    const duration = mediaInfo?.duration;
+    if (duration !== undefined && duration > 0) {
+      if (startTrim && parsedStart.seconds >= duration) {
+        return {
+          error: t(
+            `起始时间超出视频总时长 (${formatDuration(duration, lang)})`,
+            `Start time exceeds video duration (${formatDuration(duration, lang)})`
+          ),
+          emptyNotice: false,
+        };
+      }
+      if (endTrim && parsedEnd.seconds > Math.ceil(duration)) {
+        return {
+          error: t(
+            `结束时间超出视频总时长 (${formatDuration(duration, lang)})`,
+            `End time exceeds video duration (${formatDuration(duration, lang)})`
+          ),
+          emptyNotice: false,
+        };
+      }
+    }
+
+    return { error: null, emptyNotice: false };
+  }, [clipEnabled, clipStart, clipEnd, mediaInfo?.isLive, mediaInfo?.duration, lang, t]);
+
   const duplicateStatus = useMemo(() => {
     if (!mediaInfo) return null;
     const target = normalizeCompareUrl(mediaInfo.webpageUrl || mediaInfo.url);
     const active = tasks.find(
-      (t) =>
-        normalizeCompareUrl(t.url) === target &&
-        (t.status === 'queued' ||
-          t.status === 'downloading' ||
-          t.status === 'recording' ||
-          t.status === 'finalizing' ||
-          t.status === 'paused')
+      (item) =>
+        normalizeCompareUrl(item.url) === target &&
+        (item.status === 'queued' ||
+          item.status === 'downloading' ||
+          item.status === 'recording' ||
+          item.status === 'finalizing' ||
+          item.status === 'paused')
     );
     if (active) {
       return { kind: 'active' as const, task: active };
     }
     const completed = tasks.find(
-      (t) => normalizeCompareUrl(t.url) === target && t.status === 'completed'
+      (item) => normalizeCompareUrl(item.url) === target && item.status === 'completed'
     );
     if (completed) {
       return { kind: 'completed' as const, task: completed };
@@ -392,10 +629,16 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     return null;
   }, [mediaInfo, tasks]);
 
-  const handleClearEphemeralCookie = useCallback(() => {
+  const clearEphemeralCookie = useCallback((silent = false) => {
+    ephemeralCookieUrlRef.current = null;
     setEphemeralCookieFile(null);
-    onToast({ tone: 'info', title: '已清除浏览器扩展临时 Cookie' });
-  }, [onToast]);
+    if (!silent) {
+      onToast({
+        tone: 'info',
+        title: t('已清除浏览器扩展临时 Cookie', 'Cleared extension temporary cookies'),
+      });
+    }
+  }, [onToast, t]);
 
   const enqueueParsedMedia = useCallback(
     async (
@@ -407,14 +650,19 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     ) => {
       const targetAudioFmt = useCurrentProOverrides ? overrideAudioFormat : settings.audioFormat;
       let formatId = 'best';
-      let formatLabel = info.isAudioOnlySource ? '最佳音质' : '自动最高画质';
+      let formatLabel = info.isAudioOnlySource
+        ? t('最佳音质', 'Best Audio')
+        : t('自动最高画质', 'Auto Best Quality');
       let audioOnly = Boolean(info.isAudioOnlySource);
       let hasVideoAndAudio = false;
       let estimatedSize: number | undefined;
 
       if (choice.kind === 'audio') {
         formatId = 'bestaudio';
-        formatLabel = `仅音频 (${targetAudioFmt.toUpperCase()})`;
+        formatLabel = t(
+          `仅音频 (${targetAudioFmt.toUpperCase()})`,
+          `Audio (${targetAudioFmt.toUpperCase()})`
+        );
         audioOnly = true;
       } else if (choice.kind === 'format') {
         const f = choice.format;
@@ -471,9 +719,11 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
 
       onToast({
         tone: 'success',
-        title: info.isLive ? '直播录制已启动' : '已加入下载队列',
+        title: info.isLive
+          ? t('直播录制已启动', 'Live recording started')
+          : t('已加入下载队列', 'Added to download queue'),
         description: info.title,
-        actionLabel: '查看队列',
+        actionLabel: t('查看队列', 'View Queue'),
         onAction: onOpenQueue,
       });
     },
@@ -499,6 +749,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
       settings.embedChapters,
       settings.preferH264,
       settings.sponsorBlock,
+      t,
     ]
   );
 
@@ -530,7 +781,9 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     ) => {
       const rawInput = (targetUrl ?? urlInput).trim();
       if (!rawInput) {
-        setParseError('请先输入或粘贴视频、直播或推文链接');
+        setParseError(
+          t('请先输入或粘贴视频、直播或推文链接', 'Enter or paste a video, post, or live stream URL first')
+        );
         return;
       }
 
@@ -546,14 +799,19 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
 
       const seq = parseSeqRef.current + 1;
       parseSeqRef.current = seq;
+      // Invalidate any in-flight playlist or transcript fetches for previous media
+      playlistSeqRef.current += 1;
+      transcriptSeqRef.current += 1;
 
       setParsing(true);
       setParseError(null);
       setMediaInfo(null);
       setThumbFailed(false);
+      setPlaylistLoading(false);
       setPlaylistInfo(null);
       setPlaylistError(null);
-      setSelectedEntryUrls([]);
+      setSelectedEntryIndices([]);
+      setTranscriptLoading(false);
       setTranscriptResult(null);
 
       const activeEphemeralCookie =
@@ -570,12 +828,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
         setLiveFromStart(settings.liveFromStart);
         resetProOverridesFromSettings();
 
-        const defaultChoice: FormatChoice =
-          result.formats.length > 0
-            ? { kind: 'format', format: result.formats[0] }
-            : result.isAudioOnlySource
-              ? { kind: 'audio' }
-              : { kind: 'auto' };
+        const defaultChoice = pickDefaultFormatChoice(result, settings.preferH264);
         setSelectedChoice(defaultChoice);
 
         if (autoStart) {
@@ -591,8 +844,8 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
           } catch (enqueueErr: unknown) {
             onToast({
               tone: 'error',
-              title: '自动入队失败',
-              description: cleanIpcError(enqueueErr),
+              title: t('自动入队失败', 'Auto-enqueue failed'),
+              description: cleanIpcError(enqueueErr, lang),
             });
           } finally {
             setSubmitting(false);
@@ -600,7 +853,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
         }
       } catch (err: unknown) {
         if (parseSeqRef.current !== seq) return;
-        const cleanMsg = cleanIpcError(err);
+        const cleanMsg = cleanIpcError(err, lang);
         if (/已取消|aborted|cancel/i.test(cleanMsg)) {
           return;
         }
@@ -614,9 +867,12 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     [
       enqueueParsedMedia,
       ephemeralCookieFile,
+      lang,
       onToast,
       resetProOverridesFromSettings,
       settings.liveFromStart,
+      settings.preferH264,
+      t,
       urlInput,
     ]
   );
@@ -629,8 +885,10 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
           mediaInfo?.webpageUrl ||
           urlInput
       );
-      if (!target || playlistLoading) return;
+      if (!target) return;
 
+      const seq = playlistSeqRef.current + 1;
+      playlistSeqRef.current = seq;
       setPlaylistLoading(true);
       setPlaylistError(null);
       try {
@@ -638,27 +896,34 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
           target,
           ephemeralCookieFile ? { ephemeralCookieFile } : undefined
         );
+        if (playlistSeqRef.current !== seq) return;
         setPlaylistInfo(info);
-        setSelectedEntryUrls(info.entries.map((entry) => entry.url));
+        setSelectedEntryIndices(info.entries.map((entry) => entry.index));
         setPlaylistRangeInput(`1-${Math.min(info.entries.length, 10)}`);
       } catch (err: unknown) {
-        const msg = cleanIpcError(err);
+        if (playlistSeqRef.current !== seq) return;
+        const msg = cleanIpcError(err, lang);
+        if (/已取消|aborted|cancel/i.test(msg)) {
+          return;
+        }
         setPlaylistError(msg);
         onToast({
           tone: 'error',
-          title: '解析合集列表失败',
+          title: t('解析合集列表失败', 'Failed to load playlist'),
           description: msg,
         });
       } finally {
-        setPlaylistLoading(false);
+        if (playlistSeqRef.current === seq) {
+          setPlaylistLoading(false);
+        }
       }
     },
-    [ephemeralCookieFile, mediaInfo, onToast, playlistLoading, urlInput]
+    [ephemeralCookieFile, lang, mediaInfo, onToast, t, urlInput]
   );
 
-  const handleTogglePlaylistEntry = (entryUrl: string) => {
-    setSelectedEntryUrls((prev) =>
-      prev.includes(entryUrl) ? prev.filter((u) => u !== entryUrl) : [...prev, entryUrl]
+  const handleTogglePlaylistEntry = (entryIndex: number) => {
+    setSelectedEntryIndices((prev) =>
+      prev.includes(entryIndex) ? prev.filter((i) => i !== entryIndex) : [...prev, entryIndex]
     );
   };
 
@@ -668,18 +933,23 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     if (indices.size === 0) {
       onToast({
         tone: 'info',
-        title: '范围格式无效',
-        description: `请输入如 1-5 或 1,3,5 (总计 ${playlistInfo.entries.length} 集)`,
+        title: t('范围格式无效', 'Invalid episode range'),
+        description: t(
+          `请输入如 1-5 或 1,3,5 (总计 ${playlistInfo.entries.length} 集)`,
+          `Enter ranges like 1-5 or 1,3,5 (${playlistInfo.entries.length} items total)`
+        ),
       });
       return;
     }
-    setSelectedEntryUrls(
-      playlistInfo.entries.filter((entry) => indices.has(entry.index)).map((entry) => entry.url)
+    setSelectedEntryIndices(
+      playlistInfo.entries.filter((entry) => indices.has(entry.index)).map((entry) => entry.index)
     );
   };
 
   const handleExtractTranscript = async () => {
     if (!mediaInfo || transcriptLoading) return;
+    const seq = transcriptSeqRef.current + 1;
+    transcriptSeqRef.current = seq;
     setTranscriptLoading(true);
     try {
       const res = await window.xcast.extractTranscript({
@@ -690,6 +960,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
         subLangs: settings.subLangs,
         ephemeralCookieFile: ephemeralCookieFile || undefined,
       });
+      if (transcriptSeqRef.current !== seq) return;
       setTranscriptResult(res);
       onToast({
         tone: 'success',
@@ -699,13 +970,16 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
           : `共 ${res.cueCount} 条字幕，${res.charCount} 字（语言: ${res.language}）`,
       });
     } catch (err: unknown) {
+      if (transcriptSeqRef.current !== seq) return;
       onToast({
         tone: 'error',
         title: t('提取字幕文稿失败', 'Transcript extraction failed'),
-        description: cleanIpcError(err),
+        description: cleanIpcError(err, lang),
       });
     } finally {
-      setTranscriptLoading(false);
+      if (transcriptSeqRef.current === seq) {
+        setTranscriptLoading(false);
+      }
     }
   };
 
@@ -727,32 +1001,51 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   };
 
   const handleSaveTranscript = async () => {
-    if (!mediaInfo || transcriptSaving) return;
+    if (!mediaInfo || !transcriptResult || transcriptSaving) return;
+    const seq = transcriptSeqRef.current;
     setTranscriptSaving(true);
     try {
-      const res = await window.xcast.extractTranscript({
-        url: mediaInfo.webpageUrl || mediaInfo.url,
+      const content =
+        transcriptFormat === 'markdown'
+          ? transcriptResult.markdown
+          : transcriptFormat === 'srt'
+            ? transcriptResult.srt
+            : transcriptResult.plainText;
+
+      const res = await window.xcast.saveTranscript({
+        content,
+        format: transcriptFormat,
         title: mediaInfo.title,
-        uploader: mediaInfo.uploader,
+        language: transcriptResult.language,
+        outputDir: effectiveOutputDir,
         platform: mediaInfo.platform,
-        subLangs: settings.subLangs,
-        saveToDir: effectiveOutputDir,
-        saveFormat: transcriptFormat,
-        ephemeralCookieFile: ephemeralCookieFile || undefined,
       });
-      setTranscriptResult(res);
+
+      if (transcriptSeqRef.current !== seq) return;
+      setTranscriptResult((prev) => (prev ? { ...prev, savedPath: res.savedPath } : prev));
       onToast({
         tone: 'success',
         title: t('文稿已保存至本地目录', 'Transcript saved to disk'),
         description: res.savedPath,
-        actionLabel: res.savedPath ? t('在访达中显示', 'Reveal File') : undefined,
-        onAction: res.savedPath ? () => void window.xcast.revealInFinder(res.savedPath!) : undefined,
+        actionLabel: res.savedPath ? t('在文件管理器中显示', 'Reveal File') : undefined,
+        onAction: res.savedPath
+          ? () => {
+              void window.xcast.revealInFinder(res.savedPath).catch((revealErr: unknown) => {
+                onToast({
+                  tone: 'error',
+                  title: t('定位文件失败', 'Failed to reveal file'),
+                  description: cleanIpcError(revealErr, lang),
+                });
+              });
+            }
+          : undefined,
       });
     } catch (err: unknown) {
+      if (transcriptSeqRef.current !== seq) return;
       onToast({
         tone: 'error',
         title: t('保存文稿失败', 'Failed to save transcript'),
-        description: cleanIpcError(err),
+        description: cleanIpcError(err, lang),
       });
     } finally {
       setTranscriptSaving(false);
@@ -760,11 +1053,17 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   };
 
   const handleEnqueuePlaylist = async () => {
-    if (!playlistInfo || selectedEntryUrls.length === 0 || playlistSubmitting) return;
+    if (!playlistInfo || selectedEntryIndices.length === 0 || playlistSubmitting) return;
+    const selectedSet = new Set(selectedEntryIndices);
+    const targetUrls = playlistInfo.entries
+      .filter((entry) => selectedSet.has(entry.index))
+      .map((entry) => entry.url);
+    if (targetUrls.length === 0) return;
+
     setPlaylistSubmitting(true);
     try {
       const res = await window.xcast.enqueueBatch({
-        urls: selectedEntryUrls,
+        urls: targetUrls,
         qualityPreset: playlistPreset,
         liveFromStart: false,
         outputDir: effectiveOutputDir,
@@ -777,23 +1076,28 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
       if (res.queued > 0) {
         onToast({
           tone: 'success',
-          title: `合集已入队 ${res.queued} 项`,
-          description: res.failed > 0 ? `另有 ${res.failed} 项失败或重复` : playlistInfo.title,
-          actionLabel: '查看队列',
+          title: t(`合集已入队 ${res.queued} 项`, `Queued ${res.queued} playlist item(s)`),
+          description:
+            res.failed > 0
+              ? t(`另有 ${res.failed} 项失败或重复`, `${res.failed} item(s) failed or duplicated`)
+              : playlistInfo.title,
+          actionLabel: t('查看队列', 'View Queue'),
           onAction: onOpenQueue,
         });
       } else {
         onToast({
           tone: 'error',
-          title: '合集批量入队失败',
-          description: res.results[0]?.error || '请检查登录态或网络代理设置',
+          title: t('合集批量入队失败', 'Failed to enqueue playlist items'),
+          description:
+            res.results[0]?.error ||
+            t('请检查登录态或网络代理设置', 'Please check cookie or proxy configuration'),
         });
       }
     } catch (err: unknown) {
       onToast({
         tone: 'error',
-        title: '合集批量入队异常',
-        description: cleanIpcError(err),
+        title: t('合集批量入队异常', 'Playlist enqueue error'),
+        description: cleanIpcError(err, lang),
       });
     } finally {
       setPlaylistSubmitting(false);
@@ -802,14 +1106,18 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
 
   const handleCancelParse = useCallback(async () => {
     parseSeqRef.current += 1;
+    playlistSeqRef.current += 1;
+    transcriptSeqRef.current += 1;
     setParsing(false);
+    setPlaylistLoading(false);
+    setTranscriptLoading(false);
     try {
       await window.xcast.cancelParse();
-      onToast({ tone: 'info', title: '已取消当前解析' });
+      onToast({ tone: 'info', title: t('已取消当前解析', 'Inspection canceled') });
     } catch {
       // Ignore cancel error if process already exited
     }
-  }, [onToast]);
+  }, [onToast, t]);
 
   // Handle external requests from clipboard banner, deep links, tray, extension, or drag-and-drop
   useEffect(() => {
@@ -822,36 +1130,45 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
       setMode('single');
       setUrlInput(cleaned);
       setEphemeralCookieFile(nextCookieFile);
+      ephemeralCookieUrlRef.current = nextCookieFile ? cleaned : null;
       void handleParse(cleaned, Boolean(externalRequest.autoStart), nextCookieFile);
-    } else if (externalRequest.mode === 'batch' && externalRequest.urls && externalRequest.urls.length > 0) {
+    } else if (
+      externalRequest.mode === 'batch' &&
+      externalRequest.urls &&
+      externalRequest.urls.length > 0
+    ) {
       setMode('batch');
-      setEphemeralCookieFile(null);
+      clearEphemeralCookie(true);
       setLastBatchResult(null);
       setBatchText((prev) => {
         const joined = externalRequest.urls!.join('\n');
         return prev.trim() ? `${prev.trim()}\n${joined}` : joined;
       });
     }
-  }, [externalRequest, handleParse]);
+  }, [clearEphemeralCookie, externalRequest, handleParse]);
 
   const handlePasteClipboard = async () => {
     try {
       const text = (await window.xcast.readClipboard()).trim();
       if (!text) {
-        onToast({ tone: 'info', title: '剪贴板为空', description: '请先复制视频或直播链接' });
+        onToast({
+          tone: 'info',
+          title: t('剪贴板为空', 'Clipboard is empty'),
+          description: t('请先复制视频或直播链接', 'Copy a video or live stream URL first'),
+        });
         return;
       }
 
       const extracted = extractUrlsFromText(text);
       if (extracted.valid.length >= 2) {
         setMode('batch');
-        setEphemeralCookieFile(null);
+        clearEphemeralCookie(true);
         setLastBatchResult(null);
         setBatchText(extracted.valid.join('\n'));
         onToast({
           tone: 'info',
-          title: `检测到 ${extracted.valid.length} 条链接`,
-          description: '已自动切换至批量导入模式',
+          title: t(`检测到 ${extracted.valid.length} 条链接`, `Detected ${extracted.valid.length} links`),
+          description: t('已自动切换至批量导入模式', 'Switched to Batch Import mode'),
         });
         return;
       }
@@ -860,14 +1177,18 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
       const singleUrl = extractCleanUrlFromShareText(rawSingle);
       const changed = normalizeCompareUrl(singleUrl) !== normalizeCompareUrl(urlInput);
       if (changed) {
-        setEphemeralCookieFile(null);
+        clearEphemeralCookie(true);
       }
       setUrlInput(singleUrl);
       if (/^https?:\/\//i.test(singleUrl)) {
         void handleParse(singleUrl, false, changed ? null : undefined);
       }
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '读取剪贴板失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('读取剪贴板失败', 'Failed to read clipboard'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
@@ -878,15 +1199,15 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     if (extracted.valid.length >= 2) {
       e.preventDefault();
       setMode('batch');
-      setEphemeralCookieFile(null);
+      clearEphemeralCookie(true);
       setLastBatchResult(null);
       setBatchText((prev) =>
         prev.trim() ? `${prev.trim()}\n${extracted.valid.join('\n')}` : extracted.valid.join('\n')
       );
       onToast({
         tone: 'info',
-        title: `已识别 ${extracted.valid.length} 条链接`,
-        description: '已自动切换至批量导入模式',
+        title: t(`已识别 ${extracted.valid.length} 条链接`, `Detected ${extracted.valid.length} links`),
+        description: t('已自动切换至批量导入模式', 'Switched to Batch Import mode'),
       });
       return;
     }
@@ -895,21 +1216,39 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     if (cleaned !== text && /^https?:\/\//i.test(cleaned)) {
       e.preventDefault();
       if (normalizeCompareUrl(cleaned) !== normalizeCompareUrl(urlInput)) {
-        setEphemeralCookieFile(null);
+        clearEphemeralCookie(true);
       }
       setUrlInput(cleaned);
     } else if (
       extracted.valid.length === 1 &&
       normalizeCompareUrl(extracted.valid[0]) !== normalizeCompareUrl(urlInput)
     ) {
-      setEphemeralCookieFile(null);
+      clearEphemeralCookie(true);
+    }
+  };
+
+  const handleSingleUrlChange = (nextVal: string) => {
+    setUrlInput(nextVal);
+    if (
+      ephemeralCookieFile &&
+      normalizeCompareUrl(nextVal) !== normalizeCompareUrl(ephemeralCookieUrlRef.current || '')
+    ) {
+      clearEphemeralCookie(true);
     }
   };
 
   const handlePickOutputDir = async () => {
-    const dir = await window.xcast.pickDirectory();
-    if (dir) {
-      setUserPickedOutputDir(dir);
+    try {
+      const dir = await window.xcast.pickDirectory();
+      if (dir) {
+        setUserPickedOutputDir(dir);
+      }
+    } catch (err: unknown) {
+      onToast({
+        tone: 'error',
+        title: t('选择保存目录失败', 'Failed to select folder'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
@@ -919,7 +1258,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
         const picked = await window.xcast.pickCookieFile();
         if (!picked) return;
         await onSaveSettings({ cookieMode: 'file', cookieFilePath: picked });
-        onToast({ tone: 'success', title: '已切换为 cookies.txt 凭证' });
+        onToast({ tone: 'success', title: t('已切换为 cookies.txt 凭证', 'Switched to cookies.txt') });
         return;
       }
       await onSaveSettings({
@@ -930,31 +1269,46 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
         tone: 'success',
         title:
           cookieMode === 'none'
-            ? '已切换为无需登录模式'
+            ? t('已切换为无需登录模式', 'Switched to No Cookies')
             : cookieMode === 'file'
-              ? '已切换为 cookies.txt 凭证'
-              : `已切换为 ${browserLabel(browser || settings.cookieBrowser)} Cookie`,
+              ? t('已切换为 cookies.txt 凭证', 'Switched to cookies.txt')
+              : t(
+                  `已切换为 ${browserLabel(browser || settings.cookieBrowser)} Cookie`,
+                  `Switched to ${browserLabel(browser || settings.cookieBrowser)} cookies`
+                ),
       });
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '更新凭证失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('更新凭证失败', 'Failed to update cookies'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
   const handleEnqueue = useCallback(async () => {
     if (!mediaInfo || submitting) return;
+    if (clipValidation.error) {
+      onToast({
+        tone: 'warning',
+        title: t('裁剪区间无效', 'Invalid clip range'),
+        description: clipValidation.error,
+      });
+      return;
+    }
     setSubmitting(true);
     try {
       await enqueueParsedMedia(mediaInfo, selectedChoice, liveFromStart);
     } catch (err: unknown) {
       onToast({
         tone: 'error',
-        title: '创建任务失败',
-        description: cleanIpcError(err),
+        title: t('创建任务失败', 'Failed to create task'),
+        description: cleanIpcError(err, lang),
       });
     } finally {
       setSubmitting(false);
     }
-  }, [enqueueParsedMedia, liveFromStart, mediaInfo, onToast, selectedChoice, submitting]);
+  }, [clipValidation.error, enqueueParsedMedia, lang, liveFromStart, mediaInfo, onToast, selectedChoice, submitting, t]);
 
   const handleImportTxtFile = async () => {
     try {
@@ -964,8 +1318,8 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
       if (extracted.valid.length === 0) {
         onToast({
           tone: 'warning',
-          title: `文件 ${file.name} 中未检测到有效链接`,
-          description: '请确认文件包含 http:// 或 https:// 网址',
+          title: t(`文件 ${file.name} 中未检测到有效链接`, `No valid URLs in ${file.name}`),
+          description: t('请确认文件包含 http:// 或 https:// 网址', 'Ensure the file contains http:// or https:// links'),
         });
         return;
       }
@@ -975,11 +1329,15 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
       );
       onToast({
         tone: 'success',
-        title: `已导入 ${file.name}`,
-        description: `提取到 ${extracted.valid.length} 条有效链接`,
+        title: t(`已导入 ${file.name}`, `Imported ${file.name}`),
+        description: t(`提取到 ${extracted.valid.length} 条有效链接`, `Extracted ${extracted.valid.length} valid URL(s)`),
       });
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '导入文件失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('导入文件失败', 'Failed to import file'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
@@ -987,13 +1345,17 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     try {
       const text = (await window.xcast.readClipboard()).trim();
       if (!text) {
-        onToast({ tone: 'info', title: '剪贴板为空' });
+        onToast({ tone: 'info', title: t('剪贴板为空', 'Clipboard is empty') });
         return;
       }
       setLastBatchResult(null);
       setBatchText((prev) => (prev.trim() ? `${prev.trim()}\n${text}` : text));
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '读取剪贴板失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('读取剪贴板失败', 'Failed to read clipboard'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
@@ -1007,47 +1369,65 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     setBatchSubmitting(true);
     setLastBatchResult(null);
 
+    const submitSlice = batchExtracted.valid.slice(0, MAX_BATCH_PER_SUBMIT);
+    const overflowUrls = batchExtracted.valid.slice(MAX_BATCH_PER_SUBMIT);
+
     try {
       const result = await window.xcast.enqueueBatch({
-        urls: batchExtracted.valid,
+        urls: submitSlice,
         qualityPreset: batchPreset,
         liveFromStart: batchLiveFromStart,
         outputDir: effectiveOutputDir,
+        preferH264: settings.preferH264,
       });
 
       setLastBatchResult(result);
 
       if (result.queued > 0 && result.failed === 0) {
-        setBatchText('');
+        setBatchText(overflowUrls.join('\n'));
         onToast({
           tone: 'success',
-          title: `批量入队完成 (${result.queued} 项)`,
-          description: '所有链接已进入下载队列',
-          actionLabel: '查看队列',
+          title: t(`批量入队完成 (${result.queued} 项)`, `Queued ${result.queued} item(s)`),
+          description:
+            overflowUrls.length > 0
+              ? t(
+                  `其余 ${overflowUrls.length} 条链接已保留在输入框中，可继续分批提交`,
+                  `${overflowUrls.length} remaining link(s) kept in editor for the next batch`
+                )
+              : t('所有链接已进入下载队列', 'All links have been added to the queue'),
+          actionLabel: t('查看队列', 'View Queue'),
           onAction: onOpenQueue,
         });
       } else if (result.queued > 0 && result.failed > 0) {
         const failedUrls = result.results.filter((r) => !r.ok).map((r) => r.url);
-        setBatchText(failedUrls.join('\n'));
+        setBatchText([...failedUrls, ...overflowUrls].join('\n'));
         onToast({
           tone: 'warning',
-          title: `已入队 ${result.queued} 项，失败 ${result.failed} 项`,
-          description: '失败链接已保留在输入框中以便排查或重试',
-          actionLabel: '查看队列',
+          title: t(
+            `已入队 ${result.queued} 项，失败 ${result.failed} 项`,
+            `Queued ${result.queued}, failed ${result.failed}`
+          ),
+          description: t(
+            '失败及剩余链接已保留在输入框中以便排查或重试',
+            'Failed and remaining links were kept in the editor for retry'
+          ),
+          actionLabel: t('查看队列', 'View Queue'),
           onAction: onOpenQueue,
         });
       } else {
         onToast({
           tone: 'error',
-          title: '批量入队全部失败',
-          description: result.results[0]?.error || '请检查链接有效性、Cookie 或代理配置',
+          title: t('批量入队全部失败', 'Batch enqueue failed'),
+          description:
+            result.results[0]?.error ||
+            t('请检查链接有效性、Cookie 或代理配置', 'Check URL validity, cookies, or proxy settings'),
         });
       }
     } catch (err: unknown) {
       onToast({
         tone: 'error',
-        title: '批量入队异常',
-        description: cleanIpcError(err),
+        title: t('批量入队异常', 'Batch enqueue error'),
+        description: cleanIpcError(err, lang),
       });
     } finally {
       setBatchSubmitting(false);
@@ -1058,8 +1438,11 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     batchPreset,
     batchSubmitting,
     effectiveOutputDir,
+    lang,
     onOpenQueue,
     onToast,
+    settings.preferH264,
+    t,
   ]);
 
   // Wire Cmd+Enter primary CTA
@@ -1101,9 +1484,40 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
 
   const containerLabel = settings.outputContainer === 'mkv' ? 'MKV' : 'MP4';
 
+  const applyQuickClipSeconds = (targetEndSec: number) => {
+    const cap =
+      mediaInfo?.duration && mediaInfo.duration > 1
+        ? Math.min(targetEndSec, Math.floor(mediaInfo.duration))
+        : targetEndSec;
+    setClipStart('00:00');
+    setClipEnd(formatClockFromSec(Math.max(1, cap)));
+  };
+
+  const handleTogglePreferH264 = () => {
+    const nextVal = !overridePreferH264;
+    setOverridePreferH264(nextVal);
+    if (nextVal && mediaInfo && !mediaInfo.isAudioOnlySource && selectedChoice.kind === 'format') {
+      if (selectedChoice.format.codecLabel !== 'H.264') {
+        const h264Candidate = mediaInfo.formats.find(
+          (f) => f.hasVideo && !f.isWatermarked && f.codecLabel === 'H.264'
+        );
+        if (h264Candidate) {
+          setSelectedChoice({ kind: 'format', format: h264Candidate });
+        }
+      }
+    }
+  };
+
+  const formatBadgeLabel = (fmt: MediaFormat): string | undefined => {
+    if (!fmt.badge) return undefined;
+    if (fmt.badge === '无水印') return t('无水印', 'No WM');
+    if (fmt.badge === '带水印' || fmt.badge === '有水印') return t('带水印', 'Watermarked');
+    return fmt.badge;
+  };
+
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      {/* Fixed 88px draggable window header bar with native macOS Segmented Control */}
+      {/* Fixed 88px draggable window header bar with native Segmented Control */}
       <header className="app-drag h-[88px] shrink-0 px-7 pt-5 pb-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-[18px] font-semibold tracking-tight text-[var(--text-primary)] truncate">
@@ -1117,7 +1531,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
           </p>
         </div>
 
-        {/* Center native macOS Segmented Control */}
+        {/* Center native Segmented Control */}
         <div className="app-no-drag shrink-0 inline-flex items-center p-1 rounded-full bg-[var(--bg-segmented)] border border-[var(--border-subtle)]">
           {(
             [
@@ -1156,9 +1570,11 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
         {/* Quick Cookie selector pill */}
         <div className="app-no-drag shrink-0 flex items-center gap-1.5 bg-[var(--bg-surface)] border border-[var(--border-default)] hover:border-[var(--border-strong)] rounded-full px-3 py-1.5 shadow-xs transition-colors">
           <Cookie size={14} className="text-[var(--accent)] shrink-0" />
-          <span className="text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">凭证:</span>
+          <span className="text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">
+            {t('凭证:', 'Auth:')}
+          </span>
           <select
-            aria-label="快速切换 Cookie 来源"
+            aria-label={t('快速切换 Cookie 来源', 'Switch cookie source')}
             value={
               settings.cookieMode === 'browser'
                 ? `browser:${settings.cookieBrowser}`
@@ -1176,14 +1592,18 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
             }}
             className="bg-transparent text-[12px] font-medium text-[var(--text-primary)] focus:outline-none cursor-pointer pr-1"
           >
-            <option value="none" className="bg-[var(--bg-surface)]">无需登录</option>
+            <option value="none" className="bg-[var(--bg-surface)]">
+              {t('无需登录', 'No Cookies')}
+            </option>
             {availableBrowsers.map((b) => (
               <option key={b} value={`browser:${b}`} className="bg-[var(--bg-surface)]">
                 {browserLabel(b)}
               </option>
             ))}
             <option value="file" className="bg-[var(--bg-surface)]">
-              {settings.cookieFilePath ? 'cookies.txt (已导入)' : '导入 cookies.txt'}
+              {settings.cookieFilePath
+                ? t('cookies.txt (已导入)', 'cookies.txt (Loaded)')
+                : t('导入 cookies.txt', 'Import cookies.txt')}
             </option>
           </select>
         </div>
@@ -1191,16 +1611,16 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
 
       {/* Main content scroll area */}
       <div className="flex-1 overflow-y-auto scrollbar-stable px-7 py-6 space-y-5">
-        {/* Elevated Apple floating input card */}
+        {/* Elevated floating input card */}
         <div className="mac-card p-5 space-y-4">
           {mode === 'single' ? (
             <>
-              {/* 6-platform full-pill quick selector + drag hint */}
+              {/* 9-platform full-pill quick selector + drag hint */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {PLATFORM_OPTIONS.map((opt) => {
-                    const effectiveKey = detectedInputPlatform || selectedPlatform;
-                    const active = effectiveKey === opt.id;
+                  {platformOptions.map((opt) => {
+                    const active = selectedPlatform === opt.id;
+                    const isDetected = detectedInputPlatform === opt.id;
                     return (
                       <button
                         key={opt.id}
@@ -1216,8 +1636,12 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                           {renderPlatformIcon(opt.id, 13)}
                         </span>
                         <span>{opt.label}</span>
-                        {detectedInputPlatform === opt.id && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                        {isDetected && (
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              active ? 'bg-white' : 'bg-[var(--accent)]'
+                            }`}
+                          />
                         )}
                       </button>
                     );
@@ -1225,10 +1649,13 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                 </div>
 
                 <div className="hidden xl:flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] shrink-0">
-                  <span>支持拖拽 .txt</span>
+                  <span>{t('支持拖拽 .txt', 'Drop .txt')}</span>
                   <span className="text-[var(--border-strong)]">·</span>
                   <span>
-                    <kbd className="font-mono-tabular px-1.5 py-0.5 rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)]">⌘V</kbd> 全局粘贴
+                    <kbd className="font-mono-tabular px-1.5 py-0.5 rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)]">
+                      ⌘V
+                    </kbd>{' '}
+                    {t('全局粘贴', 'Quick Paste')}
                   </span>
                 </div>
               </div>
@@ -1239,7 +1666,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                     ref={urlInputRef}
                     type="text"
                     value={urlInput}
-                    onChange={(e) => setUrlInput(e.target.value)}
+                    onChange={(e) => handleSingleUrlChange(e.target.value)}
                     onPaste={handleSingleInputPaste}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) {
@@ -1247,7 +1674,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       }
                     }}
                     placeholder={activePlatformOption.placeholder}
-                    className="w-full h-11 bg-[var(--bg-subtle)] border border-[var(--border-default)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] rounded-full pl-4 pr-22 text-[13.5px] text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none transition-all select-text"
+                    className="w-full h-11 bg-[var(--bg-subtle)] border border-[var(--border-default)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] rounded-full pl-4 pr-24 text-[13.5px] text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none transition-all select-text"
                   />
                   <button
                     type="button"
@@ -1285,25 +1712,31 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                   <div className="flex items-center gap-2 min-w-0 text-[var(--accent)]">
                     <ShieldCheck size={15} weight="fill" className="shrink-0" />
                     <span className="font-medium truncate">
-                      已附带浏览器扩展临时 Cookie（免钥匙串弹窗）
+                      {t(
+                        '已附带浏览器扩展临时 Cookie（免钥匙串弹窗）',
+                        'Site cookies attached from browser extension (no keychain prompt)'
+                      )}
                     </span>
                   </div>
                   <button
                     type="button"
-                    onClick={handleClearEphemeralCookie}
-                    className="px-2 py-0.5 rounded-md bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-strong)] text-[var(--text-primary)] hover:text-[var(--text-primary)] text-[11.5px] font-medium flex items-center gap-1 transition-colors shrink-0 whitespace-nowrap"
+                    onClick={() => clearEphemeralCookie(false)}
+                    className="px-2 py-0.5 rounded-md bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-strong)] text-[var(--text-primary)] text-[11.5px] font-medium flex items-center gap-1 transition-colors shrink-0 whitespace-nowrap"
                   >
                     <X size={12} />
-                    <span>清除</span>
+                    <span>{t('清除', 'Clear')}</span>
                   </button>
                 </div>
               )}
 
               <div className="space-y-1.5 text-[11.5px] text-[var(--text-muted)]">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span>支持源:</span>
+                  <span>{t('支持源:', 'Examples:')}</span>
                   {activePlatformOption.examples.map((ex) => (
-                    <code key={ex} className="px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[var(--text-secondary)]">
+                    <code
+                      key={ex}
+                      className="px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[var(--text-secondary)]"
+                    >
                       {ex}
                     </code>
                   ))}
@@ -1314,7 +1747,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       className="ml-auto px-2 py-0.5 rounded-md bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-strong)] text-[var(--accent)] text-[11.5px] font-medium flex items-center gap-1 transition-colors"
                     >
                       <ListChecks size={13} />
-                      <span>作为合集/多 P 选集解析</span>
+                      <span>{t('作为合集/多 P 选集解析', 'Inspect as Playlist / Episodes')}</span>
                     </button>
                   )}
                 </div>
@@ -1332,23 +1765,37 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                     setBatchText(e.target.value);
                     if (lastBatchResult) setLastBatchResult(null);
                   }}
-                  placeholder={
-                    '每行一条链接，或直接粘贴包含多条网址的任意文本，系统将自动提取并去重...\n例如:\nhttps://x.com/i/broadcasts/...\nhttps://x.com/username/status/...'
-                  }
+                  placeholder={t(
+                    '每行一条链接，或直接粘贴包含多条网址的任意文本，系统将自动提取并去重...\n例如:\nhttps://x.com/i/broadcasts/...\nhttps://www.youtube.com/watch?v=...',
+                    'Paste one URL per line or any text containing multiple links. Duplicates are removed automatically.\nExample:\nhttps://x.com/i/broadcasts/...\nhttps://www.youtube.com/watch?v=...'
+                  )}
                   className="w-full bg-[var(--bg-subtle)] border border-[var(--border-default)] focus:border-[var(--accent)] rounded-lg p-3 text-[12.5px] font-mono-tabular text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none transition-colors resize-y min-h-[112px] select-text"
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 text-[12px]">
                     <span className="text-[var(--text-primary)] font-mono-tabular">
-                      有效 <strong className="text-[var(--accent)]">{batchExtracted.valid.length}</strong> 条
+                      {t('有效', 'Valid')}{' '}
+                      <strong className="text-[var(--accent)]">{batchExtracted.valid.length}</strong>{' '}
+                      {t('条', 'links')}
                     </span>
                     <span className="text-[var(--text-muted)] font-mono-tabular">
-                      已去重 {batchExtracted.duplicates} 条
+                      {t(`已去重 ${batchExtracted.duplicates} 条`, `${batchExtracted.duplicates} dupes`)}
                     </span>
                     {batchExtracted.ignoredLines > 0 && (
                       <span className="text-[var(--text-muted)] font-mono-tabular">
-                        忽略无效 {batchExtracted.ignoredLines} 行
+                        {t(
+                          `忽略无效 ${batchExtracted.ignoredLines} 行`,
+                          `${batchExtracted.ignoredLines} ignored`
+                        )}
+                      </span>
+                    )}
+                    {batchExtracted.valid.length > MAX_BATCH_PER_SUBMIT && (
+                      <span className="text-[var(--warning-text)] font-medium">
+                        {t(
+                          `单次最多入队 ${MAX_BATCH_PER_SUBMIT} 条，其余将保留`,
+                          `Submits ${MAX_BATCH_PER_SUBMIT} at a time; rest stay queued here`
+                        )}
                       </span>
                     )}
                   </div>
@@ -1360,7 +1807,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       className="px-2.5 py-1.5 rounded-md bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[12px] text-[var(--text-primary)] flex items-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
                     >
                       <FileText size={13} />
-                      <span>导入 .txt</span>
+                      <span>{t('导入 .txt', 'Import .txt')}</span>
                     </button>
                     <button
                       type="button"
@@ -1368,7 +1815,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       className="px-2.5 py-1.5 rounded-md bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[12px] text-[var(--text-primary)] flex items-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
                     >
                       <ClipboardText size={13} />
-                      <span>追加剪贴板</span>
+                      <span>{t('追加剪贴板', 'Append Clipboard')}</span>
                     </button>
                     {batchText.trim() && (
                       <button
@@ -1380,7 +1827,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                         className="px-2.5 py-1.5 rounded-md bg-[var(--bg-control)]/70 hover:bg-[var(--bg-control-hover)] text-[12px] text-[var(--text-muted)] hover:text-[var(--danger-text)] flex items-center gap-1 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
                       >
                         <Trash size={13} />
-                        <span>清空</span>
+                        <span>{t('清空', 'Clear')}</span>
                       </button>
                     )}
                   </div>
@@ -1400,7 +1847,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                           {idx + 1}.
                         </span>
                         <span className="px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[10.5px] text-[var(--text-secondary)] shrink-0">
-                          {detectPlatformTag(url)}
+                          {detectPlatformTag(url, lang)}
                         </span>
                         <span
                           title={url}
@@ -1411,7 +1858,8 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       </div>
                       <button
                         type="button"
-                        title="移除此链接"
+                        title={t('移除此链接', 'Remove URL')}
+                        aria-label={t('移除此链接', 'Remove URL')}
                         onClick={() => handleRemoveBatchUrl(url)}
                         className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger-text)] hover:bg-[var(--bg-control)] transition-colors shrink-0"
                       >
@@ -1426,9 +1874,11 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
               <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[12px] text-[var(--text-muted)]">画质策略:</span>
+                    <span className="text-[12px] text-[var(--text-muted)]">
+                      {t('画质策略:', 'Quality:')}
+                    </span>
                     <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)]">
-                      {QUALITY_PRESETS.map((preset) => {
+                      {qualityPresets.map((preset) => {
                         const active = batchPreset === preset.id;
                         return (
                           <button
@@ -1449,11 +1899,13 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <span className="text-[12px] text-[var(--text-secondary)]">直播从开播处追录</span>
+                    <span className="text-[12px] text-[var(--text-secondary)]">
+                      {t('直播从开播处追录', 'Record live from start')}
+                    </span>
                     <Switch
                       checked={batchLiveFromStart}
                       onChange={setBatchLiveFromStart}
-                      ariaLabel="批量导入直播从开播处追录"
+                      ariaLabel={t('批量导入直播从开播处追录', 'Record live streams from start')}
                       size="sm"
                     />
                   </div>
@@ -1462,7 +1914,9 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-2 min-w-0 flex-1">
                     <FolderOpen size={15} className="text-[var(--text-muted)] shrink-0" />
-                    <span className="text-[12px] text-[var(--text-muted)] shrink-0">保存至:</span>
+                    <span className="text-[12px] text-[var(--text-muted)] shrink-0">
+                      {t('保存至:', 'Save to:')}
+                    </span>
                     <span
                       title={effectiveOutputDir}
                       className="text-[12px] text-[var(--text-primary)] font-mono-tabular truncate select-text"
@@ -1474,7 +1928,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       onClick={() => void handlePickOutputDir()}
                       className="px-2.5 py-1 rounded-md bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[11.5px] text-[var(--text-primary)] transition-colors shrink-0 whitespace-nowrap"
                     >
-                      更改目录
+                      {t('更改目录', 'Change')}
                     </button>
                     {userPickedOutputDir && userPickedOutputDir !== settings.downloadDir && (
                       <button
@@ -1482,7 +1936,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                         onClick={() => setUserPickedOutputDir(null)}
                         className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors shrink-0 whitespace-nowrap"
                       >
-                        恢复默认
+                        {t('恢复默认', 'Reset')}
                       </button>
                     )}
                   </div>
@@ -1496,11 +1950,14 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                     <DownloadSimple size={16} weight="bold" />
                     <span>
                       {batchSubmitting
-                        ? '正在逐条解析入队...'
-                        : `批量加入队列 (${batchExtracted.valid.length} 项)`}
+                        ? t('正在逐条解析入队...', 'Enqueuing...')
+                        : t(
+                            `批量加入队列 (${Math.min(batchExtracted.valid.length, MAX_BATCH_PER_SUBMIT)} 项)`,
+                            `Add to Queue (${Math.min(batchExtracted.valid.length, MAX_BATCH_PER_SUBMIT)})`
+                          )}
                     </span>
                     {batchExtracted.valid.length > 0 && !batchSubmitting && (
-                      <kbd className="text-[10px] px-1 py-0.5 rounded bg-black/10 text-white/85 font-mono-tabular">
+                      <kbd className="text-[10px] px-1 py-0.5 rounded bg-black/15 text-white/90 font-mono-tabular">
                         ⌘↵
                       </kbd>
                     )}
@@ -1512,15 +1969,23 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
               {lastBatchResult && lastBatchResult.failed > 0 && (
                 <div className="p-3 rounded-lg bg-[var(--bg-subtle)] border border-[var(--danger-border)] space-y-1.5">
                   <div className="text-[12px] font-medium text-[var(--danger-text)]">
-                    以下 {lastBatchResult.failed} 条链接解析或入队失败:
+                    {t(
+                      `以下 ${lastBatchResult.failed} 条链接解析或入队失败:`,
+                      `${lastBatchResult.failed} link(s) failed to enqueue:`
+                    )}
                   </div>
                   <div className="space-y-1 max-h-28 overflow-y-auto text-[11.5px]">
                     {lastBatchResult.results
                       .filter((r) => !r.ok)
                       .map((item) => (
-                        <div key={item.url} className="text-[var(--text-secondary)] font-mono-tabular break-all select-text">
+                        <div
+                          key={item.url}
+                          className="text-[var(--text-secondary)] font-mono-tabular break-all select-text"
+                        >
                           <span className="text-[var(--text-muted)]">{item.url}</span>
-                          {item.error && <span className="text-[var(--danger-text)]"> ({item.error})</span>}
+                          {item.error && (
+                            <span className="text-[var(--danger-text)]"> ({item.error})</span>
+                          )}
                         </div>
                       ))}
                   </div>
@@ -1565,7 +2030,9 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                 <div className="flex items-start gap-3">
                   <WarningCircle size={20} weight="fill" className="text-[var(--danger)] shrink-0 mt-0.5" />
                   <div className="space-y-1 flex-1 min-w-0">
-                    <div className="text-[14px] font-semibold text-[var(--text-primary)]">链接解析失败</div>
+                    <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+                      {t('链接解析失败', 'Failed to inspect URL')}
+                    </div>
                     <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed break-words select-text">
                       {parseError}
                     </p>
@@ -1577,7 +2044,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                     onClick={() => void handleParse()}
                     className="px-3.5 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12.5px] font-semibold transition-colors whitespace-nowrap"
                   >
-                    重试解析
+                    {t('重试解析', 'Retry')}
                   </button>
                   {looksLikePlaylistUrl(urlInput) && (
                     <button
@@ -1586,7 +2053,9 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       onClick={() => void handleLoadPlaylist(extractCleanUrlFromShareText(urlInput))}
                       className="px-3.5 py-1.5 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-strong)] border border-[var(--accent-border)] text-[var(--accent)] text-[12.5px] font-medium transition-colors whitespace-nowrap disabled:opacity-50"
                     >
-                      {playlistLoading ? '正在加载列表...' : '作为合集/列表解析'}
+                      {playlistLoading
+                        ? t('正在加载列表...', 'Loading playlist...')
+                        : t('作为合集/列表解析', 'Inspect as Playlist')}
                     </button>
                   )}
                   <button
@@ -1594,7 +2063,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                     onClick={onOpenSettings}
                     className="px-3.5 py-1.5 rounded-lg bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[var(--text-primary)] text-[12.5px] font-medium transition-colors whitespace-nowrap"
                   >
-                    前往配置 Cookie 或代理
+                    {t('前往配置 Cookie 或代理', 'Configure Cookies or Proxy')}
                   </button>
                 </div>
               </motion.div>
@@ -1611,7 +2080,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                   transition={{ duration: 0.18 }}
                   className="mac-card overflow-hidden"
                 >
-                  {/* Top info split unified to md:flex-row + md:w-[240px] lg:w-[280px] */}
+                  {/* Top info split */}
                   <div className="p-5 flex flex-col md:flex-row gap-5 border-b border-[var(--border-subtle)]">
                     {/* Thumbnail */}
                     <div className="w-full md:w-[240px] lg:w-[280px] shrink-0">
@@ -1631,7 +2100,9 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                               <FilmSlate size={28} />
                             )}
                             <span className="text-[11.5px]">
-                              {mediaInfo.isAudioOnlySource ? '纯音频流' : '无预览封面'}
+                              {mediaInfo.isAudioOnlySource
+                                ? t('纯音频流', 'Audio Stream')
+                                : t('无预览封面', 'No Thumbnail')}
                             </span>
                           </div>
                         )}
@@ -1641,29 +2112,31 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                           {mediaInfo.isLive ? (
                             <span className="px-2.5 py-0.5 rounded-full bg-[var(--live)] text-white text-[11px] font-semibold flex items-center gap-1.5 shadow">
                               <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                              正在直播
+                              {t('正在直播', 'LIVE')}
                             </span>
                           ) : mediaInfo.isAudioOnlySource ? (
                             <span className="px-2.5 py-0.5 rounded-full bg-black/70 border border-white/20 text-white text-[11px] font-medium backdrop-blur-md">
-                              纯音频源
+                              {t('纯音频源', 'Audio Only')}
                             </span>
                           ) : mediaInfo.wasLive ? (
                             <span className="px-2.5 py-0.5 rounded-full bg-black/70 border border-white/20 text-white text-[11px] font-medium backdrop-blur-md">
-                              直播回放
+                              {t('直播回放', 'Live Replay')}
                             </span>
                           ) : (
                             <span className="px-2.5 py-0.5 rounded-full bg-black/70 border border-white/20 text-white text-[11px] font-medium backdrop-blur-md">
-                              在线视频
+                              {t('在线视频', 'Video')}
                             </span>
                           )}
                         </div>
 
                         {/* Duration badge */}
-                        {mediaInfo.duration !== undefined && mediaInfo.duration > 0 && !mediaInfo.isLive && (
-                          <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/75 text-white font-mono-tabular text-[11.5px] border border-white/20 backdrop-blur-sm">
-                            {formatDuration(mediaInfo.duration)}
-                          </div>
-                        )}
+                        {mediaInfo.duration !== undefined &&
+                          mediaInfo.duration > 0 &&
+                          !mediaInfo.isLive && (
+                            <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/75 text-white font-mono-tabular text-[11.5px] border border-white/20 backdrop-blur-sm">
+                              {formatDuration(mediaInfo.duration, lang)}
+                            </div>
+                          )}
                       </div>
                     </div>
 
@@ -1673,7 +2146,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                         <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
                           <span className="px-2 py-0.5 rounded-md bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent)] font-medium flex items-center gap-1">
                             {renderPlatformIcon(mediaInfo.platform, 12)}
-                            <span>{mediaInfo.platformLabel || mediaInfo.extractor}</span>
+                            <span>{detectPlatformTag(mediaInfo.webpageUrl || mediaInfo.url, lang)}</span>
                           </span>
                           {mediaInfo.extractor &&
                             mediaInfo.platformLabel &&
@@ -1689,14 +2162,14 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                             <span className="truncate">{mediaInfo.uploader}</span>
                             {mediaInfo.uploaderId && (
                               <span className="text-[var(--text-muted)] font-mono-tabular">
-                                @{mediaInfo.uploaderId}
+                                @{mediaInfo.uploaderId.replace(/^@+/, '')}
                               </span>
                             )}
                           </span>
                           {mediaInfo.timestamp && (
                             <span className="flex items-center gap-1 text-[var(--text-muted)]">
                               <Clock size={13} />
-                              <span>{formatTimestamp(mediaInfo.timestamp)}</span>
+                              <span>{formatTimestamp(mediaInfo.timestamp, lang)}</span>
                             </span>
                           )}
                         </div>
@@ -1710,31 +2183,35 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[var(--text-muted)]">
                         {mediaInfo.duration !== undefined && mediaInfo.duration >= 0 && (
                           <span>
-                            时长:{' '}
+                            {t('时长:', 'Duration:')}{' '}
                             <strong className="text-[var(--text-primary)] font-mono-tabular">
-                              {formatDuration(mediaInfo.duration)}
+                              {formatDuration(mediaInfo.duration, lang)}
                             </strong>
                           </span>
                         )}
                         {mediaInfo.segmentCount !== undefined && mediaInfo.segmentCount > 0 && (
                           <span>
-                            分片:{' '}
+                            {t('分片:', 'Segments:')}{' '}
                             <strong className="text-[var(--text-primary)] font-mono-tabular">
                               {mediaInfo.segmentCount}
                             </strong>
                           </span>
                         )}
                         <span>
-                          {mediaInfo.isAudioOnlySource ? '可选音轨:' : '可选画质:'}{' '}
+                          {mediaInfo.isAudioOnlySource
+                            ? t('可选音轨:', 'Audio Tracks:')
+                            : t('可选画质:', 'Streams:')}{' '}
                           <strong className="text-[var(--text-primary)] font-mono-tabular">
-                            {mediaInfo.formats.length} 档
+                            {isEn ? `${mediaInfo.formats.length}` : `${mediaInfo.formats.length} 档`}
                           </strong>
                         </span>
                         {mediaInfo.chaptersCount !== undefined && mediaInfo.chaptersCount > 0 && (
                           <span>
-                            章节:{' '}
+                            {t('章节:', 'Chapters:')}{' '}
                             <strong className="text-[var(--text-primary)] font-mono-tabular">
-                              {mediaInfo.chaptersCount} 段
+                              {isEn
+                                ? `${mediaInfo.chaptersCount}`
+                                : `${mediaInfo.chaptersCount} 段`}
                             </strong>
                           </span>
                         )}
@@ -1755,36 +2232,24 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                     <div className="px-5 py-2.5 bg-[var(--accent-soft)] border-b border-[var(--accent-border)] flex flex-wrap items-center justify-between gap-2.5 text-[12px]">
                       <div className="flex items-center gap-2 min-w-0 text-[var(--text-primary)]">
                         <ListChecks size={16} className="text-[var(--accent)] shrink-0" />
-                        <span className="truncate">{mediaInfo.playlistHint.reason}</span>
+                        <span className="truncate">
+                          {isEn
+                            ? 'Playlist or multi-part collection detected. Expand to select episodes.'
+                            : mediaInfo.playlistHint.reason}
+                        </span>
                       </div>
                       <button
                         type="button"
                         disabled={playlistLoading}
                         onClick={() => void handleLoadPlaylist(mediaInfo.playlistHint?.playlistUrl)}
-                        className="px-3 py-1 rounded-md bg-[var(--accent-soft-strong)] hover:bg-[var(--accent-soft-strong)] border border-[var(--accent-border)] text-[var(--text-primary)] text-[11.5px] font-medium flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap disabled:opacity-50"
+                        className="px-3 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] border border-[var(--accent-border)] text-[var(--accent)] text-[11.5px] font-medium flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap disabled:opacity-50"
                       >
                         <BookmarksSimple size={13} className="text-[var(--accent)]" />
-                        <span>{playlistLoading ? '正在加载选集...' : '展开选集 / 合集批量下载'}</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Ephemeral Cookie badge on preview card */}
-                  {ephemeralCookieFile && (
-                    <div className="px-5 py-2.5 bg-[var(--accent-soft)] border-b border-[var(--accent-border)] flex items-center justify-between gap-3 text-[12px]">
-                      <div className="flex items-center gap-2 min-w-0 text-[var(--accent)]">
-                        <ShieldCheck size={15} weight="fill" className="shrink-0" />
-                        <span className="font-medium truncate">
-                          已附带浏览器扩展临时 Cookie（免钥匙串弹窗）
+                        <span>
+                          {playlistLoading
+                            ? t('正在加载选集...', 'Loading episodes...')
+                            : t('展开选集 / 合集批量下载', 'Expand Playlist Picker')}
                         </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleClearEphemeralCookie}
-                        className="px-2 py-0.5 rounded-md bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-strong)] text-[var(--text-primary)] hover:text-[var(--text-primary)] text-[11.5px] font-medium flex items-center gap-1 transition-colors shrink-0 whitespace-nowrap"
-                      >
-                        <X size={12} />
-                        <span>清除</span>
                       </button>
                     </div>
                   )}
@@ -1804,8 +2269,14 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                         />
                         <span className="text-[var(--text-secondary)] truncate">
                           {duplicateStatus.kind === 'active'
-                            ? '该链接已在当前活动队列中，相同画质将被自动防重拦截。'
-                            : '该链接此前已下载完成，你可以选择其他画质或重新下载。'}
+                            ? t(
+                                '该链接已在当前活动队列中，相同画质将被自动防重拦截。',
+                                'This link is already in the active queue. Duplicate format downloads are prevented.'
+                              )
+                            : t(
+                                '该链接此前已下载完成，你可以选择其他画质或重新下载。',
+                                'This link was already downloaded. You can choose another quality or download again.'
+                              )}
                         </span>
                       </div>
                       <button
@@ -1813,7 +2284,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                         onClick={onOpenQueue}
                         className="text-[var(--accent)] hover:opacity-80 font-medium flex items-center gap-1 shrink-0 whitespace-nowrap"
                       >
-                        <span>前往队列</span>
+                        <span>{t('前往队列', 'Open Queue')}</span>
                         <ArrowRight size={13} />
                       </button>
                     </div>
@@ -1823,12 +2294,20 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                   <div className="p-5 space-y-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[13px] font-medium text-[var(--text-primary)]">
-                        {mediaInfo.isAudioOnlySource ? '选择音轨与导出格式' : '选择画质或导出格式'}
+                        {mediaInfo.isAudioOnlySource
+                          ? t('选择音轨与导出格式', 'Select Audio Stream & Format')
+                          : t('选择画质或导出格式', 'Select Quality or Output Format')}
                       </span>
                       <span className="text-[11.5px] text-[var(--text-muted)]">
-                        {selectedChoice.kind === 'audio' || mediaInfo.isAudioOnlySource
-                          ? `本次导出为 ${overrideAudioFormat.toUpperCase()}`
-                          : `默认封装为高兼容性 ${containerLabel}`}
+                        {isAudioSelection
+                          ? t(
+                              `本次导出为 ${overrideAudioFormat.toUpperCase()}`,
+                              `Exporting as ${overrideAudioFormat.toUpperCase()}`
+                            )
+                          : t(
+                              `默认封装为高兼容性 ${containerLabel}`,
+                              `Container: ${containerLabel}`
+                            )}
                       </span>
                     </div>
 
@@ -1839,12 +2318,12 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                           selectedChoice.format.formatId === fmt.formatId;
                         const sizeBytes = fmt.filesize || fmt.estimatedSize;
                         const isAudioFmt = Boolean(fmt.audioOnly || !fmt.hasVideo);
-                        const badgeCls =
-                          fmt.badge === '无水印'
+                        const badgeText = formatBadgeLabel(fmt);
+                        const badgeCls = fmt.isWatermarked
+                          ? 'bg-[var(--warning-soft)] border border-[var(--warning-border)] text-[var(--warning-text)]'
+                          : fmt.badge === '无水印'
                             ? 'bg-[var(--success-soft)] border border-[var(--success-border)] text-[var(--success-text)]'
-                            : fmt.badge === '有水印'
-                              ? 'bg-[var(--warning-soft)] border border-[var(--warning-border)] text-[var(--warning-text)]'
-                              : 'bg-[var(--accent-soft)] text-[var(--accent)]';
+                            : 'bg-[var(--accent-soft)] text-[var(--accent)]';
 
                         return (
                           <button
@@ -1862,31 +2341,41 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                                 {isAudioFmt ? (
                                   <MusicNote
                                     size={15}
-                                    className={isSelected ? 'text-[var(--accent)] shrink-0' : 'text-[var(--text-muted)] shrink-0'}
+                                    className={
+                                      isSelected
+                                        ? 'text-[var(--accent)] shrink-0'
+                                        : 'text-[var(--text-muted)] shrink-0'
+                                    }
                                   />
                                 ) : (
                                   <FilmSlate
                                     size={15}
-                                    className={isSelected ? 'text-[var(--accent)] shrink-0' : 'text-[var(--text-muted)] shrink-0'}
+                                    className={
+                                      isSelected
+                                        ? 'text-[var(--accent)] shrink-0'
+                                        : 'text-[var(--text-muted)] shrink-0'
+                                    }
                                   />
                                 )}
                                 <span className="truncate">
                                   {fmt.height ? `${fmt.height}p` : fmt.label || fmt.formatId}
                                 </span>
-                                {fmt.badge && (
+                                {badgeText && (
                                   <span
                                     className={`text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0 ${badgeCls}`}
                                   >
-                                    {fmt.badge}
+                                    {badgeText}
                                   </span>
                                 )}
                                 {fmt.isRecommended && (
                                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--accent-soft-strong)] text-[var(--accent)] font-medium shrink-0">
-                                    推荐
+                                    {t('推荐', 'Best')}
                                   </span>
                                 )}
                               </span>
-                              {isSelected && <Check size={15} weight="bold" className="text-[var(--accent)] shrink-0" />}
+                              {isSelected && (
+                                <Check size={15} weight="bold" className="text-[var(--accent)] shrink-0" />
+                              )}
                             </div>
                             <div className="mt-1.5 text-[11.5px] text-[var(--text-muted)] font-mono-tabular truncate">
                               {[
@@ -1897,7 +2386,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                                     ? `${(fmt.tbr / 1000).toFixed(1)} Mbps`
                                     : `${Math.round(fmt.tbr)} kbps`
                                   : null,
-                                sizeBytes ? `${fmt.filesize ? '' : '~'}${formatBytes(sizeBytes)}` : null,
+                                sizeBytes ? `${fmt.filesize ? '' : '~'}${formatBytes(sizeBytes, lang)}` : null,
                               ]
                                 .filter(Boolean)
                                 .join(' · ') || fmt.ext.toUpperCase()}
@@ -1921,16 +2410,20 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                             <span className="text-[13.5px] font-semibold flex items-center gap-1.5">
                               <HighDefinition
                                 size={16}
-                                className={selectedChoice.kind === 'auto' ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}
+                                className={
+                                  selectedChoice.kind === 'auto'
+                                    ? 'text-[var(--accent)]'
+                                    : 'text-[var(--text-muted)]'
+                                }
                               />
-                              <span>自动最高画质</span>
+                              <span>{t('自动最高画质', 'Auto Best Quality')}</span>
                             </span>
                             {selectedChoice.kind === 'auto' && (
                               <Check size={15} weight="bold" className="text-[var(--accent)]" />
                             )}
                           </div>
                           <div className="mt-1.5 text-[11.5px] text-[var(--text-muted)]">
-                            自动合并最佳视频与音轨
+                            {t('自动合并最佳视频与音轨', 'Auto-merge best video and audio streams')}
                           </div>
                         </button>
                       )}
@@ -1950,30 +2443,37 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                             <span className="text-[13.5px] font-semibold flex items-center gap-1.5">
                               <MusicNote
                                 size={15}
-                                className={selectedChoice.kind === 'audio' ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}
+                                className={
+                                  selectedChoice.kind === 'audio'
+                                    ? 'text-[var(--accent)]'
+                                    : 'text-[var(--text-muted)]'
+                                }
                               />
-                              <span>仅提取音频</span>
+                              <span>{t('仅提取音频', 'Audio Only')}</span>
                             </span>
                             {selectedChoice.kind === 'audio' && (
                               <Check size={15} weight="bold" className="text-[var(--accent)]" />
                             )}
                           </div>
                           <div className="mt-1.5 text-[11.5px] text-[var(--text-muted)]">
-                            导出为 {overrideAudioFormat.toUpperCase()} 音频
+                            {t(
+                              `导出为 ${overrideAudioFormat.toUpperCase()} 音频`,
+                              `Export as ${overrideAudioFormat.toUpperCase()} audio`
+                            )}
                           </div>
                         </button>
                       )}
                     </div>
 
                     {/* 4-format audio output switcher */}
-                    {(selectedChoice.kind === 'audio' || mediaInfo.isAudioOnlySource) && !mediaInfo.isLive && (
+                    {isAudioSelection && !mediaInfo.isLive && (
                       <div className="p-3 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                         <div className="text-[12px] text-[var(--text-secondary)] flex items-center gap-1.5">
                           <MusicNote size={14} className="text-[var(--accent)]" />
-                          <span>本次音频导出格式:</span>
+                          <span>{t('本次音频导出格式:', 'Audio Export Format:')}</span>
                         </div>
                         <div className="grid grid-cols-4 gap-1.5">
-                          {AUDIO_FORMAT_OPTIONS.map((fmtOpt) => {
+                          {audioFormatOptions.map((fmtOpt) => {
                             const active = overrideAudioFormat === fmtOpt.id;
                             return (
                               <button
@@ -2002,19 +2502,24 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       <div className="p-3.5 rounded-lg bg-[var(--live-soft)] border border-[var(--danger-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="space-y-0.5">
                           <div className="text-[13px] font-semibold text-[var(--danger-text)]">
-                            检测到正在进行的直播
+                            {t('检测到正在进行的直播', 'Active Live Stream Detected')}
                           </div>
                           <div className="text-[12px] text-[var(--text-secondary)]">
-                            录制开始后，可在「任务与历史」中随时点击「停止并保存」无损封装为 {containerLabel}
+                            {t(
+                              `录制开始后，可在「任务与历史」中随时点击「停止并保存」无损封装为 ${containerLabel}`,
+                              `Click "Stop & Save" anytime in Queue & History to safely remux to ${containerLabel}`
+                            )}
                           </div>
                         </div>
 
                         <div className="flex items-center gap-2.5 shrink-0">
-                          <span className="text-[12.5px] text-[var(--text-primary)]">尝试从开播处追录</span>
+                          <span className="text-[12.5px] text-[var(--text-primary)]">
+                            {t('尝试从开播处追录', 'Record from start')}
+                          </span>
                           <Switch
                             checked={liveFromStart}
                             onChange={setLiveFromStart}
-                            ariaLabel="尝试从开播处追录"
+                            ariaLabel={t('尝试从开播处追录', 'Record live stream from start')}
                             size="sm"
                           />
                         </div>
@@ -2027,12 +2532,17 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setShowProOptions((prev) => !prev)}
-                          className="text-[12px] font-medium text-[var(--text-primary)] hover:text-[var(--text-primary)] flex items-center gap-1.5 transition-colors"
+                          className="text-[12px] font-medium text-[var(--text-primary)] flex items-center gap-1.5 transition-colors"
                         >
                           <SlidersHorizontal size={14} className="text-[var(--accent)]" />
-                          <span>专业增强选项</span>
+                          <span>{t('专业增强选项', 'Pro Options')}</span>
                           <span className="text-[11px] text-[var(--text-muted)]">
-                            {showProOptions ? '(点击收起)' : '(区间裁剪 / 去广告 / 兼容编码 / 弹幕封面)'}
+                            {showProOptions
+                              ? t('(点击收起)', '(Collapse)')
+                              : t(
+                                  '(区间裁剪 / 去广告 / 兼容编码 / 弹幕封面)',
+                                  '(Clip / SponsorBlock / Codec / Cover)'
+                                )}
                           </span>
                         </button>
 
@@ -2052,7 +2562,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                               }`}
                             >
                               <Scissors size={12} />
-                              <span>区间裁剪</span>
+                              <span>{t('区间裁剪', 'Clip Range')}</span>
                             </button>
                           )}
 
@@ -2067,7 +2577,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                               }`}
                             >
                               <ShieldCheck size={12} />
-                              <span>跳过广告 (SponsorBlock)</span>
+                              <span>{t('跳过广告 (SponsorBlock)', 'SponsorBlock')}</span>
                             </button>
                           )}
 
@@ -2082,7 +2592,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                               }`}
                             >
                               <ChatText size={12} />
-                              <span>下载 B 站弹幕</span>
+                              <span>{t('下载 B 站弹幕', 'Bilibili Danmaku')}</span>
                             </button>
                           )}
 
@@ -2124,57 +2634,76 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       {(showProOptions || clipEnabled) && (
                         <div className="pt-2.5 border-t border-[var(--border-subtle)] space-y-2.5">
                           {clipEnabled && !mediaInfo.isLive && (
-                            <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                              <span className="text-[var(--text-secondary)] shrink-0 flex items-center gap-1">
-                                <Scissors size={13} className="text-[var(--accent)]" />
-                                <span>片段时间:</span>
-                              </span>
-                              <input
-                                type="text"
-                                value={clipStart}
-                                onChange={(e) => setClipStart(e.target.value)}
-                                placeholder="起始如 00:15"
-                                className="w-28 h-8 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] focus:border-[var(--accent)] text-[12px] font-mono-tabular text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none select-text"
-                              />
-                              <span className="text-[var(--text-muted)]">至</span>
-                              <input
-                                type="text"
-                                value={clipEnd}
-                                onChange={(e) => setClipEnd(e.target.value)}
-                                placeholder="结束如 01:30"
-                                className="w-28 h-8 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] focus:border-[var(--accent)] text-[12px] font-mono-tabular text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none select-text"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setClipStart('00:00');
-                                  setClipEnd('00:30');
-                                }}
-                                className="px-2 py-1 rounded bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[11px] text-[var(--text-secondary)]"
-                              >
-                                前 30 秒
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setClipStart('00:00');
-                                  setClipEnd('01:00');
-                                }}
-                                className="px-2 py-1 rounded bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[11px] text-[var(--text-secondary)]"
-                              >
-                                前 1 分钟
-                              </button>
-                              {(clipStart || clipEnd) && (
+                            <div className="space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                                <span className="text-[var(--text-secondary)] shrink-0 flex items-center gap-1">
+                                  <Scissors size={13} className="text-[var(--accent)]" />
+                                  <span>{t('片段时间:', 'Clip Range:')}</span>
+                                </span>
+                                <input
+                                  type="text"
+                                  value={clipStart}
+                                  onChange={(e) => setClipStart(e.target.value)}
+                                  placeholder={t('起始如 00:15', 'Start 00:15')}
+                                  className={`w-28 h-8 px-2.5 rounded-md bg-[var(--bg-surface)] border text-[12px] font-mono-tabular text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none select-text ${
+                                    clipValidation.error
+                                      ? 'border-[var(--danger-border)] focus:border-[var(--danger)]'
+                                      : 'border-[var(--border-default)] focus:border-[var(--accent)]'
+                                  }`}
+                                />
+                                <span className="text-[var(--text-muted)]">{t('至', 'to')}</span>
+                                <input
+                                  type="text"
+                                  value={clipEnd}
+                                  onChange={(e) => setClipEnd(e.target.value)}
+                                  placeholder={t('结束如 01:30', 'End 01:30')}
+                                  className={`w-28 h-8 px-2.5 rounded-md bg-[var(--bg-surface)] border text-[12px] font-mono-tabular text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none select-text ${
+                                    clipValidation.error
+                                      ? 'border-[var(--danger-border)] focus:border-[var(--danger)]'
+                                      : 'border-[var(--border-default)] focus:border-[var(--accent)]'
+                                  }`}
+                                />
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setClipStart('');
-                                    setClipEnd('');
-                                  }}
-                                  className="px-2 py-1 rounded text-[11px] text-[var(--text-muted)] hover:text-[var(--danger-text)]"
+                                  onClick={() => applyQuickClipSeconds(30)}
+                                  className="px-2 py-1 rounded bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[11px] text-[var(--text-secondary)]"
                                 >
-                                  清空
+                                  {t('前 30 秒', 'First 30s')}
                                 </button>
+                                <button
+                                  type="button"
+                                  onClick={() => applyQuickClipSeconds(60)}
+                                  className="px-2 py-1 rounded bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[11px] text-[var(--text-secondary)]"
+                                >
+                                  {t('前 1 分钟', 'First 1m')}
+                                </button>
+                                {(clipStart || clipEnd) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setClipStart('');
+                                      setClipEnd('');
+                                    }}
+                                    className="px-2 py-1 rounded text-[11px] text-[var(--text-muted)] hover:text-[var(--danger-text)]"
+                                  >
+                                    {t('清空', 'Clear')}
+                                  </button>
+                                )}
+                              </div>
+
+                              {clipValidation.error && (
+                                <div className="text-[11.5px] text-[var(--danger-text)] flex items-center gap-1.5">
+                                  <WarningCircle size={13} weight="fill" className="shrink-0" />
+                                  <span>{clipValidation.error}</span>
+                                </div>
+                              )}
+                              {!clipValidation.error && clipValidation.emptyNotice && (
+                                <div className="text-[11px] text-[var(--text-muted)]">
+                                  {t(
+                                    '留空起止时间将下载完整视频；支持 MM:SS 或 HH:MM:SS 格式',
+                                    'Leave both blank to download the full video. Supports MM:SS or HH:MM:SS.'
+                                  )}
+                                </div>
                               )}
                             </div>
                           )}
@@ -2183,14 +2712,17 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                             <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
                               <button
                                 type="button"
-                                onClick={() => setOverridePreferH264((v) => !v)}
+                                onClick={handleTogglePreferH264}
                                 className={`px-2.5 py-1 rounded-md border transition-colors ${
                                   overridePreferH264
                                     ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent)]'
                                     : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                                 }`}
                               >
-                                Apple / 剪辑优先 H.264: {overridePreferH264 ? '开' : '关'}
+                                {t(
+                                  `Apple / 剪辑优先 H.264: ${overridePreferH264 ? '开' : '关'}`,
+                                  `Prefer H.264: ${overridePreferH264 ? 'On' : 'Off'}`
+                                )}
                               </button>
                               <button
                                 type="button"
@@ -2201,7 +2733,10 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                                     : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                                 }`}
                               >
-                                内嵌章节标签: {overrideEmbedChapters ? '开' : '关'}
+                                {t(
+                                  `内嵌章节标签: ${overrideEmbedChapters ? '开' : '关'}`,
+                                  `Chapters: ${overrideEmbedChapters ? 'On' : 'Off'}`
+                                )}
                               </button>
                               <button
                                 type="button"
@@ -2213,7 +2748,12 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                                 }`}
                               >
                                 <Subtitles size={12} />
-                                <span>抓取字幕: {overrideDownloadSubs ? '开' : '关'}</span>
+                                <span>
+                                  {t(
+                                    `抓取字幕: ${overrideDownloadSubs ? '开' : '关'}`,
+                                    `Subtitles: ${overrideDownloadSubs ? 'On' : 'Off'}`
+                                  )}
+                                </span>
                               </button>
                             </div>
                           )}
@@ -2221,11 +2761,13 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       )}
                     </div>
 
-                    {/* Bottom action bar (clean, no squeezed notice) */}
+                    {/* Bottom action bar */}
                     <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         <FolderOpen size={15} className="text-[var(--text-muted)] shrink-0" />
-                        <span className="text-[12px] text-[var(--text-muted)] shrink-0">保存至:</span>
+                        <span className="text-[12px] text-[var(--text-muted)] shrink-0">
+                          {t('保存至:', 'Save to:')}
+                        </span>
                         <span
                           title={effectiveOutputDir}
                           className="text-[12px] text-[var(--text-primary)] font-mono-tabular truncate select-text"
@@ -2237,7 +2779,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                           onClick={() => void handlePickOutputDir()}
                           className="px-3 py-1 rounded-full bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[11.5px] font-medium text-[var(--text-primary)] transition-colors shrink-0 whitespace-nowrap"
                         >
-                          更改目录
+                          {t('更改目录', 'Change')}
                         </button>
                         {userPickedOutputDir && userPickedOutputDir !== settings.downloadDir && (
                           <button
@@ -2245,7 +2787,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                             onClick={() => setUserPickedOutputDir(null)}
                             className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors shrink-0 whitespace-nowrap"
                           >
-                            恢复默认
+                            {t('恢复默认', 'Reset')}
                           </button>
                         )}
                       </div>
@@ -2253,7 +2795,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleEnqueue()}
-                        disabled={submitting}
+                        disabled={submitting || Boolean(clipValidation.error)}
                         className={`h-10 px-6 rounded-full font-semibold text-[13.5px] flex items-center gap-2 transition-all whitespace-nowrap shrink-0 active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] ${
                           mediaInfo.isLive
                             ? 'bg-[var(--live)] hover:bg-[var(--live-hover)] text-white shadow-sm'
@@ -2290,7 +2832,8 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       {t('AI 字幕文稿提取结果', 'AI Transcript Ready')}
                     </span>
                     <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-mono-tabular">
-                      {transcriptResult.language} · {transcriptResult.cueCount} {t('段', 'cues')} · {transcriptResult.charCount} {t('字', 'chars')}
+                      {transcriptResult.language} · {transcriptResult.cueCount} {t('段', 'cues')} ·{' '}
+                      {transcriptResult.charCount} {t('字', 'chars')}
                     </span>
                   </div>
 
@@ -2372,7 +2915,9 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
             {playlistLoading && (
               <div className="mac-card p-5 flex items-center gap-3 text-[13px] text-[var(--text-secondary)]">
                 <div className="w-4 h-4 rounded-full border-2 border-[var(--accent)] border-t-transparent animate-spin shrink-0" />
-                <span>正在拉取合集 / 播放列表选集目录...</span>
+                <span>
+                  {t('正在拉取合集 / 播放列表选集目录...', 'Loading playlist episodes...')}
+                </span>
               </div>
             )}
 
@@ -2386,7 +2931,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                   type="button"
                   onClick={() => setPlaylistError(null)}
                   className="text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
-                  aria-label="关闭合集错误提示"
+                  aria-label={t('关闭合集错误提示', 'Dismiss playlist error')}
                 >
                   <X size={14} />
                 </button>
@@ -2400,11 +2945,14 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                     <div className="flex items-center gap-2 text-[11.5px]">
                       <span className="px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] font-medium flex items-center gap-1">
                         {renderPlatformIcon(playlistInfo.platform, 12)}
-                        <span>{playlistInfo.platformLabel} 合集 / 选集</span>
+                        <span>
+                          {detectPlatformTag(playlistInfo.webpageUrl, lang)}{' '}
+                          {t('合集 / 选集', 'Playlist')}
+                        </span>
                       </span>
                       <span className="text-[var(--text-muted)] truncate">{playlistInfo.uploader}</span>
                       <span className="text-[var(--text-muted)] font-mono-tabular">
-                        共 {playlistInfo.entries.length} 集
+                        {t(`共 ${playlistInfo.entries.length} 集`, `${playlistInfo.entries.length} items`)}
                       </span>
                     </div>
                     <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)] truncate">
@@ -2416,10 +2964,10 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                     type="button"
                     onClick={() => {
                       setPlaylistInfo(null);
-                      setSelectedEntryUrls([]);
+                      setSelectedEntryIndices([]);
                     }}
                     className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] transition-colors"
-                    aria-label="收起合集面板"
+                    aria-label={t('收起合集面板', 'Close playlist panel')}
                   >
                     <X size={15} />
                   </button>
@@ -2430,34 +2978,37 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setSelectedEntryUrls(playlistInfo.entries.map((e) => e.url))}
+                      onClick={() =>
+                        setSelectedEntryIndices(playlistInfo.entries.map((e) => e.index))
+                      }
                       className="px-2.5 py-1 rounded bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[var(--text-primary)] transition-colors"
                     >
-                      全选
+                      {t('全选', 'All')}
                     </button>
                     <button
                       type="button"
                       onClick={() => {
-                        const selectedSet = new Set(selectedEntryUrls);
-                        setSelectedEntryUrls(
+                        const selectedSet = new Set(selectedEntryIndices);
+                        setSelectedEntryIndices(
                           playlistInfo.entries
-                            .filter((e) => !selectedSet.has(e.url))
-                            .map((e) => e.url)
+                            .filter((e) => !selectedSet.has(e.index))
+                            .map((e) => e.index)
                         );
                       }}
                       className="px-2.5 py-1 rounded bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[var(--text-primary)] transition-colors"
                     >
-                      反选
+                      {t('反选', 'Invert')}
                     </button>
                     <button
                       type="button"
-                      onClick={() => setSelectedEntryUrls([])}
+                      onClick={() => setSelectedEntryIndices([])}
                       className="px-2.5 py-1 rounded bg-[var(--bg-control)]/70 hover:bg-[var(--bg-control-hover)] text-[var(--text-muted)] transition-colors"
                     >
-                      清空
+                      {t('清空', 'None')}
                     </button>
                     <span className="text-[var(--text-muted)] font-mono-tabular ml-1">
-                      已选 <strong className="text-[var(--accent)]">{selectedEntryUrls.length}</strong> /{' '}
+                      {t('已选', 'Selected')}{' '}
+                      <strong className="text-[var(--accent)]">{selectedEntryIndices.length}</strong> /{' '}
                       {playlistInfo.entries.length}
                     </span>
                   </div>
@@ -2467,7 +3018,13 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       type="text"
                       value={playlistRangeInput}
                       onChange={(e) => setPlaylistRangeInput(e.target.value)}
-                      placeholder="1-10 或 1,3,5"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleApplyPlaylistRange();
+                        }
+                      }}
+                      placeholder={t('1-10 或 1,3,5', '1-10 or 1,3,5')}
                       className="w-32 h-7 px-2 rounded bg-[var(--bg-surface)] border border-[var(--border-default)] focus:border-[var(--accent)] text-[11.5px] font-mono-tabular text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none select-text"
                     />
                     <button
@@ -2475,7 +3032,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       onClick={handleApplyPlaylistRange}
                       className="h-7 px-2.5 rounded bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-strong)] text-[var(--accent)] text-[11.5px] font-medium transition-colors"
                     >
-                      选中区间
+                      {t('选中区间', 'Select Range')}
                     </button>
                   </div>
                 </div>
@@ -2483,12 +3040,12 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                 {/* Entries scroll list */}
                 <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-subtle)]">
                   {playlistInfo.entries.map((entry) => {
-                    const checked = selectedEntryUrls.includes(entry.url);
+                    const checked = selectedEntryIndices.includes(entry.index);
                     return (
                       <button
-                        key={entry.url}
+                        key={entry.index}
                         type="button"
-                        onClick={() => handleTogglePlaylistEntry(entry.url)}
+                        onClick={() => handleTogglePlaylistEntry(entry.index)}
                         className={`w-full px-4 py-2.5 text-left flex items-center gap-3 transition-colors ${
                           checked ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-control)]'
                         }`}
@@ -2504,7 +3061,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                         </span>
                         {entry.duration !== undefined && entry.duration > 0 && (
                           <span className="text-[11.5px] font-mono-tabular text-[var(--text-muted)] shrink-0">
-                            {formatDuration(entry.duration)}
+                            {formatDuration(entry.duration, lang)}
                           </span>
                         )}
                       </button>
@@ -2516,16 +3073,18 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                 <div className="p-4 border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)]/80 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-3 text-[12px]">
                     <div className="flex items-center gap-2">
-                      <span className="text-[var(--text-secondary)]">以合集名建子目录</span>
+                      <span className="text-[var(--text-secondary)]">
+                        {t('以合集名建子目录', 'Playlist subfolder')}
+                      </span>
                       <Switch
                         checked={playlistSubfolder}
                         onChange={setPlaylistSubfolder}
-                        ariaLabel="以合集名建子目录"
+                        ariaLabel={t('以合集名建子目录', 'Save into playlist subfolder')}
                         size="sm"
                       />
                     </div>
                     <div className="flex items-center gap-1">
-                      {QUALITY_PRESETS.map((preset) => (
+                      {qualityPresets.map((preset) => (
                         <button
                           key={preset.id}
                           type="button"
@@ -2544,15 +3103,18 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
 
                   <button
                     type="button"
-                    disabled={playlistSubmitting || selectedEntryUrls.length === 0}
+                    disabled={playlistSubmitting || selectedEntryIndices.length === 0}
                     onClick={() => void handleEnqueuePlaylist()}
                     className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[13px] font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap disabled:opacity-45"
                   >
                     <DownloadSimple size={15} weight="bold" />
                     <span>
                       {playlistSubmitting
-                        ? '正在批量入队...'
-                        : `批量加入队列 (${selectedEntryUrls.length} 项)`}
+                        ? t('正在批量入队...', 'Enqueuing...')
+                        : t(
+                            `批量加入队列 (${selectedEntryIndices.length} 项)`,
+                            `Add Selected (${selectedEntryIndices.length})`
+                          )}
                     </span>
                   </button>
                 </div>
@@ -2566,7 +3128,10 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                   <DownloadSimple size={22} />
                 </div>
                 <div className="text-[14.5px] font-medium text-[var(--text-primary)]">
-                  {t('粘贴九大平台链接或分享文案即可开始', 'Paste any link or share text from 9 platforms to start')}
+                  {t(
+                    '粘贴九大平台链接或分享文案即可开始',
+                    'Paste any link or share text from 9 platforms to start'
+                  )}
                 </div>
                 <p className="text-[12.5px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">
                   {t(
@@ -2576,16 +3141,22 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                 </p>
                 <div className="pt-1 flex flex-wrap items-center justify-center gap-3 text-[11.5px] text-[var(--text-muted)]">
                   <span className="flex items-center gap-1.5">
-                    <kbd className="font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[var(--text-secondary)]">⌘V</kbd>
-                    <span>直接解析剪贴板</span>
+                    <kbd className="font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[var(--text-secondary)]">
+                      ⌘V
+                    </kbd>
+                    <span>{t('直接解析剪贴板', 'Inspect clipboard')}</span>
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <kbd className="font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[var(--text-secondary)]">⌘L</kbd>
-                    <span>聚焦地址栏</span>
+                    <kbd className="font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[var(--text-secondary)]">
+                      ⌘L
+                    </kbd>
+                    <span>{t('聚焦地址栏', 'Focus URL bar')}</span>
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <kbd className="font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[var(--text-secondary)]">⌘1-4</kbd>
-                    <span>切换工作区</span>
+                    <kbd className="font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[var(--text-secondary)]">
+                      ⌘1-4
+                    </kbd>
+                    <span>{t('切换工作区', 'Switch views')}</span>
                   </span>
                 </div>
               </div>

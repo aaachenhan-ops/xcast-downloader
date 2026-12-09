@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Radio,
@@ -41,15 +41,11 @@ interface WatchlistViewProps {
 }
 
 const INTERVAL_OPTIONS = [3, 5, 10];
-const QUALITY_OPTIONS: Array<{ id: QualityPreset; label: string }> = [
-  { id: 'best', label: '最高画质' },
-  { id: '1080p', label: '1080p' },
-  { id: '720p', label: '720p' },
-  { id: 'audio', label: '仅音频' },
-];
 
-function qualityLabel(preset: QualityPreset): string {
-  return QUALITY_OPTIONS.find((q) => q.id === preset)?.label || preset;
+function formatHandleDisplay(handle: string): string {
+  const trimmed = (handle || '').trim();
+  if (!trimmed) return '';
+  return trimmed.startsWith('@') ? trimmed : `@${trimmed}`;
 }
 
 const WatcherAvatar: React.FC<{
@@ -74,7 +70,10 @@ const WatcherAvatar: React.FC<{
             ? 'bg-[var(--warning)]'
             : 'bg-[var(--text-muted)]';
 
-  const initial = (item.displayName || item.handle || 'X').trim().charAt(0).toUpperCase();
+  const initial = (item.displayName || item.handle.replace(/^@+/, '') || 'L')
+    .trim()
+    .charAt(0)
+    .toUpperCase();
 
   return (
     <div className="relative w-10 h-10 shrink-0">
@@ -110,7 +109,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
   onConfirm,
   onToast,
 }) => {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [showAddBar, setShowAddBar] = useState(false);
   const [inputVal, setInputVal] = useState('');
   const [displayNameVal, setDisplayNameVal] = useState('');
@@ -133,6 +132,19 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
 
   const [now, setNow] = useState(() => Date.now());
 
+  const qualityOptions = useMemo<Array<{ id: QualityPreset; label: string }>>(
+    () => [
+      { id: 'best', label: t('最高画质', 'Best') },
+      { id: '1080p', label: '1080p' },
+      { id: '720p', label: '720p' },
+      { id: 'audio', label: t('仅音频', 'Audio Only') },
+    ],
+    [t]
+  );
+
+  const qualityLabel = (preset: QualityPreset): string =>
+    qualityOptions.find((q) => q.id === preset)?.label || preset;
+
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30000);
     return () => window.clearInterval(timer);
@@ -143,10 +155,16 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
       await onSaveSettings({ watchlistEnabled: enabled });
       onToast({
         tone: 'info',
-        title: enabled ? '已开启全局开播监控' : '已暂停全局开播监控',
+        title: enabled
+          ? t('已开启全局开播监控', 'Auto Watch enabled')
+          : t('已暂停全局开播监控', 'Auto Watch paused'),
       });
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '更新监控开关失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('更新监控开关失败', 'Failed to update watch toggle'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
@@ -154,7 +172,13 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
     e.preventDefault();
     const clean = inputVal.trim();
     if (!clean) {
-      onToast({ tone: 'warning', title: '请输入主播 @handle 或 X 主页链接' });
+      onToast({
+        tone: 'warning',
+        title: t(
+          '请输入 Twitch、YouTube Live、Bilibili 直播间、Kick 或 X 广播链接',
+          'Enter a Twitch, YouTube Live, Bilibili Live, Kick, or X broadcast URL'
+        ),
+      });
       return;
     }
 
@@ -173,14 +197,17 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
       setShowAddBar(false);
       onToast({
         tone: 'success',
-        title: `已添加监控: ${added.displayName}`,
-        description: `将每 ${added.intervalMinutes} 分钟自动检测开播状态`,
+        title: t(`已添加监控: ${added.displayName}`, `Added to watchlist: ${added.displayName}`),
+        description: t(
+          `将每 ${added.intervalMinutes} 分钟自动检测开播状态`,
+          `Polling live status every ${added.intervalMinutes} min`
+        ),
       });
     } catch (err: unknown) {
       onToast({
         tone: 'error',
-        title: '添加监控失败',
-        description: cleanIpcError(err),
+        title: t('添加监控失败', 'Failed to add creator'),
+        description: cleanIpcError(err, lang),
       });
     } finally {
       setAdding(false);
@@ -192,9 +219,16 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
     setCheckingAll(true);
     try {
       await onCheckAllWatchers();
-      onToast({ tone: 'info', title: '已完成一轮全部主播开播检测' });
+      onToast({
+        tone: 'info',
+        title: t('已完成一轮全部主播开播检测', 'Finished checking all watched channels'),
+      });
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '批量检测失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('批量检测失败', 'Failed to check all channels'),
+        description: cleanIpcError(err, lang),
+      });
     } finally {
       setCheckingAll(false);
     }
@@ -208,25 +242,31 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
       if (updated.status === 'recording' || updated.status === 'live') {
         onToast({
           tone: 'success',
-          title: `${updated.displayName} 正在直播`,
-          description: '已自动创建录制任务',
-          actionLabel: '查看队列',
+          title: t(`${updated.displayName} 正在直播`, `${updated.displayName} is live`),
+          description: t('已自动创建录制任务', 'Recording task started automatically'),
+          actionLabel: t('查看队列', 'View Queue'),
           onAction: onOpenQueue,
         });
       } else if (updated.status === 'error') {
         onToast({
           tone: 'error',
-          title: `${updated.displayName} 检测异常`,
-          description: updated.lastError || '请检查网络代理或 Cookie 状态',
+          title: t(`${updated.displayName} 检测异常`, `Check failed for ${updated.displayName}`),
+          description:
+            updated.lastError ||
+            t('请检查网络代理或 Cookie 状态', 'Please check proxy or cookie settings'),
         });
       } else {
         onToast({
           tone: 'info',
-          title: `${updated.displayName} 当前未开播`,
+          title: t(`${updated.displayName} 当前未开播`, `${updated.displayName} is currently offline`),
         });
       }
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '检测失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('检测失败', 'Check failed'),
+        description: cleanIpcError(err, lang),
+      });
     } finally {
       setCheckingIds((prev) => ({ ...prev, [item.id]: false }));
     }
@@ -236,7 +276,11 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
     try {
       await onUpdateWatcher({ id: item.id, enabled });
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '更新监控项失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('更新监控项失败', 'Failed to update watcher'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
@@ -269,25 +313,44 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
       });
       setEditingId(null);
       setEditDraft(null);
-      onToast({ tone: 'success', title: '已更新监控预设' });
+      onToast({ tone: 'success', title: t('已更新监控预设', 'Watcher settings saved') });
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '保存失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('保存失败', 'Failed to save'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
   const handleConfirmRemove = async (item: WatchlistItem) => {
+    const handleText = formatHandleDisplay(item.handle);
     const res = await onConfirm({
-      title: `移除监控「${item.displayName}」？`,
-      description: `将停止自动轮询 @${item.handle} 的开播状态。已录制保存到本地的视频文件不会被删除。`,
-      confirmLabel: '确认移除',
+      title: t(`移除监控「${item.displayName}」？`, `Remove "${item.displayName}" from watchlist?`),
+      description: t(
+        `将停止自动轮询 ${handleText} 的开播状态。已录制保存到本地的视频文件不会被删除。`,
+        `Stops polling live status for ${handleText}. Previously recorded local files will not be deleted.`
+      ),
+      confirmLabel: t('确认移除', 'Remove'),
       tone: 'danger',
     });
     if (!res.confirmed) return;
     try {
       await onRemoveWatcher(item.id);
-      onToast({ tone: 'info', title: `已移除监控: ${item.displayName}` });
+      if (editingId === item.id) {
+        setEditingId(null);
+        setEditDraft(null);
+      }
+      onToast({
+        tone: 'info',
+        title: t(`已移除监控: ${item.displayName}`, `Removed from watchlist: ${item.displayName}`),
+      });
     } catch (err: unknown) {
-      onToast({ tone: 'error', title: '移除失败', description: cleanIpcError(err) });
+      onToast({
+        tone: 'error',
+        title: t('移除失败', 'Failed to remove watcher'),
+        description: cleanIpcError(err, lang),
+      });
     }
   };
 
@@ -301,8 +364,8 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
           </h1>
           <p className="text-[12px] text-[var(--text-muted)] mt-0.5 truncate">
             {t(
-              '定时轮询 X 主播状态，开播后自动追录并推送系统通知',
-              'Automatically poll creators and start live recording with desktop alerts'
+              '定时轮询 Twitch、YouTube Live、Bilibili 直播间、Kick 与 X 广播链接，开播自动录制',
+              'Poll Twitch, YouTube Live, Bilibili Live, Kick, and X broadcast links to auto-record'
             )}
           </p>
         </div>
@@ -320,7 +383,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
             <Switch
               checked={settings.watchlistEnabled}
               onChange={(val) => void handleToggleGlobal(val)}
-              ariaLabel="全局开播监控开关"
+              ariaLabel={t('全局开播监控开关', 'Toggle global auto watch')}
               size="sm"
             />
           </div>
@@ -343,7 +406,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
             className="h-8 px-4 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12.5px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
           >
             <Plus size={14} weight="bold" />
-            <span>{t('添加监控', 'Add Creator')}</span>
+            <span>{t('添加监控', 'Add Channel')}</span>
           </button>
         </div>
       </header>
@@ -354,14 +417,19 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
           <div className="px-4 py-2.5 rounded-xl bg-[var(--warning-soft)] border border-[var(--warning-border)] flex items-center justify-between gap-3 text-[12.5px]">
             <div className="flex items-center gap-2 text-[var(--warning-text)] min-w-0">
               <WarningCircle size={16} weight="fill" className="shrink-0" />
-              <span className="truncate">全局开播监控当前已暂停，定时轮询不会触发自动录制。</span>
+              <span className="truncate">
+                {t(
+                  '全局开播监控当前已暂停，定时轮询不会触发自动录制。',
+                  'Auto Watch is paused. Scheduled polling will not start automatic recordings.'
+                )}
+              </span>
             </div>
             <button
               type="button"
               onClick={() => void handleToggleGlobal(true)}
               className="text-[var(--text-primary)] hover:text-[var(--accent)] font-medium whitespace-nowrap shrink-0"
             >
-              立即开启
+              {t('立即开启', 'Enable Now')}
             </button>
           </div>
         )}
@@ -379,10 +447,12 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
             >
               <div className="bg-[var(--bg-surface)] border border-[var(--accent-border)] rounded-xl p-4 space-y-3.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">新增开播监控主播</span>
+                  <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                    {t('新增开播监控频道', 'Add Live Channel to Watchlist')}
+                  </span>
                   <button
                     type="button"
-                    aria-label="收起添加栏"
+                    aria-label={t('收起添加栏', 'Close add form')}
                     onClick={() => setShowAddBar(false)}
                     className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   >
@@ -396,7 +466,10 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                       type="text"
                       value={inputVal}
                       onChange={(e) => setInputVal(e.target.value)}
-                      placeholder="输入 @handle 或 X 主页/频道链接，例如 @elonmusk 或 https://x.com/..."
+                      placeholder={t(
+                        '输入 Twitch、YouTube (@频道/live)、Bilibili 直播间、Kick 或 X 广播链接',
+                        'Paste Twitch, YouTube (@channel/live), Bilibili Live, Kick, or X broadcast URL'
+                      )}
                       className="w-full h-9 px-3 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-default)] focus:border-[var(--accent)] text-[13px] text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none select-text"
                     />
                   </div>
@@ -405,16 +478,23 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                       type="text"
                       value={displayNameVal}
                       onChange={(e) => setDisplayNameVal(e.target.value)}
-                      placeholder="可选备注名"
+                      placeholder={t('可选备注名', 'Optional display name')}
                       className="w-full h-9 px-3 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-default)] focus:border-[var(--accent)] text-[13px] text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none select-text"
                     />
                   </div>
                 </div>
 
+                <p className="text-[11.5px] text-[var(--text-muted)] leading-relaxed">
+                  {t(
+                    '支持 twitch.tv/<频道>、youtube.com/@<频道>（自动补全 /live）、live.bilibili.com/<房间号>、kick.com/<频道> 及 x.com/i/broadcasts/... 广播链接。注：yt-dlp 暂不支持直接轮询 X 个人主页。',
+                    'Supports twitch.tv/<channel>, youtube.com/@<channel> (auto /live), live.bilibili.com/<room>, kick.com/<channel>, and x.com/i/broadcasts/... URLs. Note: yt-dlp does not support polling bare X profile pages.'
+                  )}
+                </p>
+
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-[12px]">
                   {/* Polling interval */}
                   <div className="flex items-center gap-2">
-                    <span className="text-[var(--text-muted)]">轮询间隔:</span>
+                    <span className="text-[var(--text-muted)]">{t('轮询间隔:', 'Interval:')}</span>
                     <div className="inline-flex p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)]">
                       {INTERVAL_OPTIONS.map((m) => (
                         <button
@@ -427,7 +507,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                               : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] border border-transparent'
                           }`}
                         >
-                          {m} 分钟
+                          {t(`${m} 分钟`, `${m}m`)}
                         </button>
                       ))}
                     </div>
@@ -435,9 +515,9 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
 
                   {/* Quality preset */}
                   <div className="flex items-center gap-2">
-                    <span className="text-[var(--text-muted)]">画质:</span>
+                    <span className="text-[var(--text-muted)]">{t('画质:', 'Quality:')}</span>
                     <div className="inline-flex p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)]">
-                      {QUALITY_OPTIONS.map((opt) => (
+                      {qualityOptions.map((opt) => (
                         <button
                           key={opt.id}
                           type="button"
@@ -456,21 +536,25 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
 
                   {/* Switches */}
                   <div className="flex items-center gap-2">
-                    <span className="text-[var(--text-secondary)]">开播追录</span>
+                    <span className="text-[var(--text-secondary)]">
+                      {t('开播追录', 'Live from Start')}
+                    </span>
                     <Switch
                       checked={liveFromStartVal}
                       onChange={setLiveFromStartVal}
-                      ariaLabel="开播追录"
+                      ariaLabel={t('开播追录', 'Record live from start')}
                       size="sm"
                     />
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <span className="text-[var(--text-secondary)]">按主播分目录</span>
+                    <span className="text-[var(--text-secondary)]">
+                      {t('按主播分目录', 'Creator Subfolder')}
+                    </span>
                     <Switch
                       checked={subfolderVal}
                       onChange={setSubfolderVal}
-                      ariaLabel="按主播分目录保存"
+                      ariaLabel={t('按主播分目录保存', 'Save in creator subfolder')}
                       size="sm"
                     />
                   </div>
@@ -482,14 +566,14 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                     onClick={() => setShowAddBar(false)}
                     className="h-8 px-3 rounded-lg bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[12px] text-[var(--text-secondary)]"
                   >
-                    取消
+                    {t('取消', 'Cancel')}
                   </button>
                   <button
                     type="submit"
                     disabled={adding}
                     className="h-8 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12px] font-semibold disabled:opacity-50"
                   >
-                    {adding ? '添加中...' : '确认添加'}
+                    {adding ? t('添加中...', 'Adding...') : t('确认添加', 'Add')}
                   </button>
                 </div>
               </div>
@@ -503,9 +587,14 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
             <div className="w-11 h-11 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent)] flex items-center justify-center mx-auto">
               <Radio size={22} />
             </div>
-            <div className="text-[14.5px] font-medium text-[var(--text-primary)]">尚未添加开播监控主播</div>
-            <p className="text-[12.5px] text-[var(--text-muted)] max-w-md mx-auto leading-relaxed">
-              添加常看的 X 主播后，XCast 将在后台错峰低负载轮询其开播状态；一旦检测到直播即自动创建录制任务并按广播 ID 防重。
+            <div className="text-[14.5px] font-medium text-[var(--text-primary)]">
+              {t('尚未添加开播监控频道', 'No live channels watched yet')}
+            </div>
+            <p className="text-[12.5px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">
+              {t(
+                '支持添加 Twitch、YouTube Live、Bilibili 直播间、Kick 频道及 X 广播链接。XCast 将在后台低负载轮询，开播即自动录制并推送桌面通知（注：yt-dlp 暂不支持直接监控 X 个人主页）。',
+                'Add Twitch, YouTube Live, Bilibili Live, Kick channels, or X broadcast URLs. XCast polls in the background and starts recording automatically when a stream goes live (note: bare X profile pages are not supported by yt-dlp).'
+              )}
             </p>
             <div>
               <button
@@ -514,7 +603,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                 className="px-4 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors"
               >
                 <Plus size={14} weight="bold" />
-                <span>添加第一位监控主播</span>
+                <span>{t('添加第一个监控频道', 'Add First Channel')}</span>
               </button>
             </div>
           </div>
@@ -524,14 +613,13 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
             {watchers.map((item) => {
               const isChecking = Boolean(checkingIds[item.id]) || item.status === 'checking';
               const isRecording = item.status === 'recording' || Boolean(item.activeTaskId);
+              const isLive = item.status === 'live';
               const isPaused = !settings.watchlistEnabled || !item.enabled || item.status === 'paused';
               const isEditing = editingId === item.id && editDraft !== null;
+              const handleDisplay = formatHandleDisplay(item.handle);
 
               return (
-                <div
-                  key={item.id}
-                  className="mac-card p-4 space-y-3"
-                >
+                <div key={item.id} className="mac-card p-4 space-y-3">
                   <div className="flex items-center justify-between gap-3.5">
                     <div className="flex items-center gap-3.5 min-w-0 flex-1">
                       <WatcherAvatar item={item} globalEnabled={settings.watchlistEnabled} />
@@ -542,66 +630,72 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                             {item.displayName}
                           </span>
                           <span className="text-[12px] text-[var(--text-muted)] font-mono-tabular truncate">
-                            @{item.handle}
+                            {handleDisplay}
                           </span>
 
-                          {isRecording ? (
+                          {isRecording || isLive ? (
                             <button
                               type="button"
                               onClick={onOpenQueue}
                               className="px-2 py-0.5 rounded-full bg-[var(--live-soft)] hover:bg-[var(--danger-soft)] border border-[var(--danger-border)] text-[var(--danger-text)] text-[11px] font-medium flex items-center gap-1 transition-colors"
                             >
                               <span className="w-1.5 h-1.5 rounded-full bg-[var(--live)] animate-pulse" />
-                              <span>正在录制</span>
+                              <span>{isRecording ? t('正在录制', 'Recording') : t('正在直播', 'Live')}</span>
                               <ArrowUpRight size={11} />
                             </button>
                           ) : isChecking ? (
                             <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent)] text-[11px] font-medium">
-                              检测中...
+                              {t('检测中...', 'Checking...')}
                             </span>
                           ) : isPaused ? (
                             <span className="px-2 py-0.5 rounded-full bg-[var(--bg-control)] border border-[var(--border-subtle)] text-[var(--text-muted)] text-[11px]">
-                              已暂停
+                              {t('已暂停', 'Paused')}
                             </span>
                           ) : item.status === 'error' ? (
                             <span className="px-2 py-0.5 rounded-full bg-[var(--warning-soft)] border border-[var(--warning-border)] text-[var(--warning-text)] text-[11px] font-medium">
-                              检测异常
+                              {t('检测异常', 'Error')}
                             </span>
                           ) : (
                             <span className="text-[11.5px] text-[var(--success-text)] font-mono-tabular">
-                              待命 ·{' '}
+                              {t('待命', 'Standby')} ·{' '}
                               {item.lastCheckedAt
-                                ? `上次检测 ${formatRelativeTime(item.lastCheckedAt, now)}`
-                                : '等待首次检测'}
+                                ? t(
+                                    `上次检测 ${formatRelativeTime(item.lastCheckedAt, now, lang)}`,
+                                    `Checked ${formatRelativeTime(item.lastCheckedAt, now, lang)}`
+                                  )
+                                : t('等待首次检测', 'Pending first check')}
                             </span>
                           )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
                           <span className="px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[var(--text-secondary)] font-mono-tabular">
-                            每 {item.intervalMinutes} 分钟
+                            {t(`每 ${item.intervalMinutes} 分钟`, `Every ${item.intervalMinutes}m`)}
                           </span>
                           <span className="px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[var(--text-secondary)]">
                             {qualityLabel(item.qualityPreset)}
                           </span>
                           {item.liveFromStart && (
                             <span className="px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[var(--text-secondary)]">
-                              开播追录
+                              {t('开播追录', 'From Start')}
                             </span>
                           )}
                           {item.subfolderByUploader && (
                             <span className="px-1.5 py-0.5 rounded bg-[var(--bg-control)] text-[var(--text-secondary)]">
-                              按主播分目录
+                              {t('按主播分目录', 'Subfolder')}
                             </span>
                           )}
                           <span className="font-mono-tabular text-[var(--text-muted)]">
-                            已录 {item.recordedCount} 场
+                            {t(`已录 ${item.recordedCount} 场`, `${item.recordedCount} recorded`)}
                           </span>
                         </div>
 
                         {item.status === 'error' && item.lastError && (
-                          <div className="text-[11.5px] text-[var(--warning-text)] truncate select-text" title={item.lastError}>
-                            异常信息: {item.lastError}
+                          <div
+                            className="text-[11.5px] text-[var(--warning-text)] truncate select-text"
+                            title={item.lastError}
+                          >
+                            {t('异常信息:', 'Error:')} {item.lastError}
                           </div>
                         )}
                       </div>
@@ -612,25 +706,25 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                       <Switch
                         checked={item.enabled}
                         onChange={(val) => void handleToggleItem(item, val)}
-                        ariaLabel={`启停监控 ${item.displayName}`}
+                        ariaLabel={t(`启停监控 ${item.displayName}`, `Toggle watch for ${item.displayName}`)}
                         size="sm"
                       />
 
                       <button
                         type="button"
-                        title="立即检测开播状态"
+                        title={t('立即检测开播状态', 'Check live status now')}
                         disabled={isChecking}
                         onClick={() => void handleCheckOne(item)}
                         className="h-7 px-2.5 rounded-md bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-primary)] flex items-center gap-1 transition-colors disabled:opacity-50 whitespace-nowrap"
                       >
                         <ArrowsClockwise size={13} className={isChecking ? 'animate-spin' : ''} />
-                        <span>立即检测</span>
+                        <span>{t('立即检测', 'Check Now')}</span>
                       </button>
 
                       <button
                         type="button"
-                        title="编辑预设"
-                        aria-label="编辑预设"
+                        title={t('编辑预设', 'Edit preset')}
+                        aria-label={t('编辑预设', 'Edit preset')}
                         onClick={() => startEditing(item)}
                         className={`w-7 h-7 rounded-md border flex items-center justify-center transition-colors ${
                           isEditing
@@ -643,8 +737,8 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
 
                       <button
                         type="button"
-                        title="移除监控"
-                        aria-label="移除监控"
+                        title={t('移除监控', 'Remove watcher')}
+                        aria-label={t('移除监控', 'Remove watcher')}
                         onClick={() => void handleConfirmRemove(item)}
                         className="w-7 h-7 rounded-md bg-[var(--bg-control)]/70 hover:bg-[var(--danger-soft)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--danger-text)] flex items-center justify-center transition-colors"
                       >
@@ -666,7 +760,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                         <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3 text-[12px]">
                           <div className="flex flex-wrap items-center gap-4">
                             <div className="flex items-center gap-2">
-                              <span className="text-[var(--text-muted)]">备注名:</span>
+                              <span className="text-[var(--text-muted)]">{t('备注名:', 'Name:')}</span>
                               <input
                                 type="text"
                                 value={editDraft.displayName}
@@ -678,7 +772,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                             </div>
 
                             <div className="flex items-center gap-1.5">
-                              <span className="text-[var(--text-muted)]">间隔:</span>
+                              <span className="text-[var(--text-muted)]">{t('间隔:', 'Interval:')}</span>
                               {INTERVAL_OPTIONS.map((m) => (
                                 <button
                                   key={m}
@@ -698,8 +792,8 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                             </div>
 
                             <div className="flex items-center gap-1.5">
-                              <span className="text-[var(--text-muted)]">画质:</span>
-                              {QUALITY_OPTIONS.map((opt) => (
+                              <span className="text-[var(--text-muted)]">{t('画质:', 'Quality:')}</span>
+                              {qualityOptions.map((opt) => (
                                 <button
                                   key={opt.id}
                                   type="button"
@@ -721,22 +815,28 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                           <div className="flex flex-wrap items-center justify-between gap-3">
                             <div className="flex items-center gap-5">
                               <div className="flex items-center gap-2">
-                                <span className="text-[var(--text-secondary)]">开播追录</span>
+                                <span className="text-[var(--text-secondary)]">
+                                  {t('开播追录', 'Live from Start')}
+                                </span>
                                 <Switch
                                   checked={editDraft.liveFromStart}
                                   onChange={(v) =>
                                     setEditDraft({ ...editDraft, liveFromStart: v })
                                   }
+                                  ariaLabel={t('开播追录', 'Record live from start')}
                                   size="sm"
                                 />
                               </div>
                               <div className="flex items-center gap-2">
-                                <span className="text-[var(--text-secondary)]">按主播分目录</span>
+                                <span className="text-[var(--text-secondary)]">
+                                  {t('按主播分目录', 'Creator Subfolder')}
+                                </span>
                                 <Switch
                                   checked={editDraft.subfolderByUploader}
                                   onChange={(v) =>
                                     setEditDraft({ ...editDraft, subfolderByUploader: v })
                                   }
+                                  ariaLabel={t('按主播分目录保存', 'Save in creator subfolder')}
                                   size="sm"
                                 />
                               </div>
@@ -751,7 +851,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                                 }}
                                 className="h-7 px-2.5 rounded-md bg-[var(--bg-control)] text-[var(--text-secondary)]"
                               >
-                                取消
+                                {t('取消', 'Cancel')}
                               </button>
                               <button
                                 type="button"
@@ -759,7 +859,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                                 className="h-7 px-3 rounded-md bg-[var(--accent)] text-white font-semibold flex items-center gap-1"
                               >
                                 <Check size={13} weight="bold" />
-                                <span>保存</span>
+                                <span>{t('保存', 'Save')}</span>
                               </button>
                             </div>
                           </div>

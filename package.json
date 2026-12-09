@@ -1,6 +1,6 @@
 {
   "name": "xcast-downloader",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Open-source macOS & Windows native media capture workbench for X, YouTube, Instagram, Facebook, TikTok, Bilibili, Xiaohongshu, Douyin & Twitch, featuring 4K/watermark-free downloads, live recording, clipping, SponsorBlock & 1-click AI transcripts.",
   "license": "GPL-3.0-only",
   "author": "XCast Contributors",

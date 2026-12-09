@@ -9,9 +9,10 @@ import { assertHttpUrl } from './ytdlp';
 export const DEFAULT_BRIDGE_HOST = '127.0.0.1';
 export const DEFAULT_BRIDGE_PORT = 47821;
 const MAX_PORT_FALLBACK_OFFSET = 5;
-const MAX_BODY_BYTES = 768 * 1024; // 768 KB
+const MAX_BODY_BYTES = 1536 * 1024; // 1.5 MB (accommodates 512 KB JSON-escaped cookies)
 const MAX_COOKIES_BYTES = 512 * 1024; // 512 KB
-const COOKIE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const COOKIE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const COOKIE_CLEANUP_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
 
 const ALLOWED_EXTENSION_ORIGIN_RE = /^(chrome-extension|edge-extension|moz-extension):\/\/[a-zA-Z0-9._-]+$/;
 
@@ -43,14 +44,16 @@ export function isAllowedBridgeOrigin(origin: string): boolean {
 
 export function verifyTokenConstantTime(provided: string, expected: string): boolean {
   if (typeof provided !== 'string' || typeof expected !== 'string') return false;
-  if (!provided || !expected) return false;
+  const normA = provided.trim().toLowerCase();
+  const normB = expected.trim().toLowerCase();
+  if (!normA || !normB) return false;
 
-  const hashA = createHash('sha256').update(provided, 'utf8').digest();
-  const hashB = createHash('sha256').update(expected, 'utf8').digest();
+  const hashA = createHash('sha256').update(normA, 'utf8').digest();
+  const hashB = createHash('sha256').update(normB, 'utf8').digest();
   const hashesEqual = timingSafeEqual(hashA, hashB);
 
-  const bufA = Buffer.from(provided, 'utf8');
-  const bufB = Buffer.from(expected, 'utf8');
+  const bufA = Buffer.from(normA, 'utf8');
+  const bufB = Buffer.from(normB, 'utf8');
   if (bufA.length !== bufB.length) return false;
   return hashesEqual && timingSafeEqual(bufA, bufB);
 }
@@ -105,6 +108,30 @@ export function cleanupExpiredExtensionCookies(
   return removed;
 }
 
+export function removeEphemeralCookieFile(filePath?: string, customDataDir?: string): boolean {
+  if (!filePath || typeof filePath !== 'string') return false;
+  try {
+    const dir = path.resolve(getExtensionCookiesDir(customDataDir));
+    const resolved = path.resolve(filePath);
+    const norm = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+    const dirPrefix = dir.endsWith(path.sep) ? dir : `${dir}${path.sep}`;
+    if (!norm(resolved).startsWith(norm(dirPrefix)) || path.extname(resolved).toLowerCase() !== '.txt') {
+      return false;
+    }
+    if (!fs.existsSync(resolved)) return false;
+    const stat = fs.lstatSync(resolved);
+    if (!stat.isFile() || stat.isSymbolicLink()) return false;
+    fs.unlinkSync(resolved);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearAllExtensionCookies(customDataDir?: string): number {
+  return cleanupExpiredExtensionCookies(customDataDir, -1);
+}
+
 function saveEphemeralCookieFile(
   rawUrl: string,
   cookiesText: string,
@@ -124,7 +151,11 @@ function saveEphemeralCookieFile(
 
   // Never log cookiesText content. Write strictly with 0600 permissions.
   fs.writeFileSync(filePath, cookiesText, { encoding: 'utf8', mode: 0o600 });
-  fs.chmodSync(filePath, 0o600);
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {
+    // ignore chmod error on non-POSIX filesystems
+  }
 
   logger.info('bridge', `Saved ephemeral cookie file for host=${hostSegment} (${fileName})`);
   return filePath;
@@ -154,7 +185,7 @@ function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<string
       totalBytes += chunk.length;
       if (totalBytes > maxBytes) {
         req.pause();
-        fail(new PayloadTooLargeError('请求体大小超过 768 KB 上限'));
+        fail(new PayloadTooLargeError('请求体大小超过 1.5 MB 上限'));
         return;
       }
       chunks.push(chunk);
@@ -182,6 +213,9 @@ function writeJson(
   body: Record<string, unknown>,
   corsOrigin?: string
 ): void {
+  if (res.destroyed || res.writableEnded || res.headersSent) {
+    return;
+  }
   const headers: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -191,7 +225,7 @@ function writeJson(
     headers['Access-Control-Allow-Origin'] = corsOrigin;
     headers['Vary'] = 'Origin';
     headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
-    headers['Access-Control-Allow-Headers'] = 'Content-Type, X-XCast-Token';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, X-XCast-Token, Authorization';
     headers['Access-Control-Max-Age'] = '600';
   }
   res.writeHead(statusCode, headers);
@@ -201,6 +235,8 @@ function writeJson(
 export class LocalBridgeServer {
   private readonly options: LocalBridgeOptions;
   private server: Server | null = null;
+  private startPromise: Promise<number> | null = null;
+  private cleanupTimer: NodeJS.Timeout | null = null;
   private boundPort = DEFAULT_BRIDGE_PORT;
   private running = false;
 
@@ -216,7 +252,35 @@ export class LocalBridgeServer {
     return this.boundPort;
   }
 
+  private startCleanupTimer(): void {
+    if (this.cleanupTimer) return;
+    this.cleanupTimer = setInterval(() => {
+      cleanupExpiredExtensionCookies(this.options.dataDir);
+    }, COOKIE_CLEANUP_INTERVAL_MS);
+  }
+
+  private stopCleanupTimer(): void {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+  }
+
   async start(preferredPort = DEFAULT_BRIDGE_PORT): Promise<number> {
+    if (this.running && this.server) {
+      return this.boundPort;
+    }
+    if (this.startPromise) {
+      return this.startPromise;
+    }
+
+    this.startPromise = this.doStart(preferredPort).finally(() => {
+      this.startPromise = null;
+    });
+    return this.startPromise;
+  }
+
+  private async doStart(preferredPort: number): Promise<number> {
     if (this.running && this.server) {
       return this.boundPort;
     }
@@ -262,6 +326,7 @@ export class LocalBridgeServer {
         this.server = server;
         this.boundPort = candidatePort;
         this.running = true;
+        this.startCleanupTimer();
         logger.info('bridge', `Local bridge listening on http://${DEFAULT_BRIDGE_HOST}:${candidatePort}`);
         return candidatePort;
       } catch (err) {
@@ -287,6 +352,7 @@ export class LocalBridgeServer {
   }
 
   stop(): void {
+    this.stopCleanupTimer();
     const srv = this.server;
     this.server = null;
     this.running = false;
@@ -303,6 +369,7 @@ export class LocalBridgeServer {
   }
 
   async stopAsync(): Promise<void> {
+    this.stopCleanupTimer();
     const srv = this.server;
     this.server = null;
     this.running = false;
@@ -334,7 +401,13 @@ export class LocalBridgeServer {
       }
 
       const method = (req.method || 'GET').toUpperCase();
-      const parsedUrl = new URL(req.url || '/', `http://${DEFAULT_BRIDGE_HOST}:${this.boundPort}`);
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(req.url || '/', `http://${DEFAULT_BRIDGE_HOST}:${this.boundPort}`);
+      } catch {
+        writeJson(res, 400, { ok: false, error: '无效的请求路径' }, matchedCorsOrigin);
+        return;
+      }
       const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
 
       // 2. CORS preflight for allowed browser extensions
@@ -347,28 +420,32 @@ export class LocalBridgeServer {
           headers['Access-Control-Allow-Origin'] = matchedCorsOrigin;
           headers['Vary'] = 'Origin';
           headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
-          headers['Access-Control-Allow-Headers'] = 'Content-Type, X-XCast-Token';
+          headers['Access-Control-Allow-Headers'] = 'Content-Type, X-XCast-Token, Authorization';
           headers['Access-Control-Max-Age'] = '600';
         }
-        res.writeHead(204, headers);
-        res.end();
+        if (!res.destroyed && !res.writableEnded && !res.headersSent) {
+          res.writeHead(204, headers);
+          res.end();
+        }
         return;
       }
 
-      // 3. Health probe (unauthenticated, zero sensitive data)
+      // 3. Health probe (unauthenticated, zero sensitive data; optional token validity probe via Bearer header)
       if (method === 'GET' && pathname === '/health') {
         const version = this.options.getVersion ? this.options.getVersion() : '1.0.0';
-        writeJson(
-          res,
-          200,
-          {
-            ok: true,
-            app: 'XCast',
-            version,
-            requiresToken: true,
-          },
-          matchedCorsOrigin
-        );
+        const healthBody: Record<string, unknown> = {
+          ok: true,
+          app: 'XCast',
+          version,
+          requiresToken: true,
+        };
+        const rawAuth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+        const bearerMatch = rawAuth.match(/^Bearer\s+(.+)$/i);
+        if (bearerMatch) {
+          const expectedToken = (this.options.getToken() || '').trim();
+          healthBody.tokenValid = verifyTokenConstantTime(bearerMatch[1].trim(), expectedToken);
+        }
+        writeJson(res, 200, healthBody, matchedCorsOrigin);
         return;
       }
 
@@ -479,6 +556,10 @@ export class LocalBridgeServer {
           }
           writeJson(res, 200, responseBody, matchedCorsOrigin);
         } catch (err) {
+          // Immediately delete ephemeral cookie file if capture processing failed
+          if (cookieFilePath) {
+            removeEphemeralCookieFile(cookieFilePath, this.options.dataDir);
+          }
           const message = err instanceof Error ? err.message : '捕获处理失败';
           logger.error('bridge', `onCapture failed for url=${safeUrl}`, err);
           writeJson(

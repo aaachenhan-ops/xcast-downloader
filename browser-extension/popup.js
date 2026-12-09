@@ -65,7 +65,13 @@
       const host = parsed.hostname.toLowerCase();
       const path = parsed.pathname;
 
-      if (host === 'x.com' || host.endsWith('.x.com') || host === 'twitter.com' || host.endsWith('.twitter.com')) {
+      if (
+        host === 'x.com' ||
+        host.endsWith('.x.com') ||
+        host === 'twitter.com' ||
+        host.endsWith('.twitter.com') ||
+        host === 't.co'
+      ) {
         if (/^\/i\/broadcasts\//i.test(path)) {
           return 'X / 直播';
         }
@@ -80,11 +86,47 @@
       if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be') {
         return 'YouTube';
       }
+      if (host === 'instagram.com' || host.endsWith('.instagram.com') || host === 'instagr.am') {
+        return 'Instagram';
+      }
+      if (
+        host === 'facebook.com' ||
+        host.endsWith('.facebook.com') ||
+        host === 'fb.watch' ||
+        host === 'fb.com' ||
+        host.endsWith('.fb.com')
+      ) {
+        return 'Facebook';
+      }
+      if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
+        return 'TikTok';
+      }
+      if (
+        host === 'bilibili.com' ||
+        host.endsWith('.bilibili.com') ||
+        host === 'b23.tv' ||
+        host === 'bili2233.cn'
+      ) {
+        return 'Bilibili';
+      }
+      if (
+        host === 'xiaohongshu.com' ||
+        host.endsWith('.xiaohongshu.com') ||
+        host === 'xhslink.com' ||
+        host.endsWith('.xhslink.com')
+      ) {
+        return '小红书';
+      }
+      if (
+        host === 'douyin.com' ||
+        host.endsWith('.douyin.com') ||
+        host === 'iesdouyin.com' ||
+        host.endsWith('.iesdouyin.com')
+      ) {
+        return '抖音';
+      }
       if (host === 'twitch.tv' || host.endsWith('.twitch.tv')) {
         return 'Twitch';
-      }
-      if (host === 'bilibili.com' || host.endsWith('.bilibili.com')) {
-        return 'Bilibili';
       }
       return host.replace(/^www\./, '');
     } catch {
@@ -153,17 +195,28 @@
     btnDownload.disabled = disabled;
   }
 
-  async function refreshHealth(portOverride) {
+  async function refreshHealth(portOverride, tokenOverride) {
     const targetPort = portOverride ?? settings.bridgePort;
+    const targetToken =
+      tokenOverride !== undefined ? tokenOverride : settings.bridgeToken;
     setStatusPill('checking', '检测连接中...', `正在探测 127.0.0.1:${targetPort}`);
 
     const health = await sendMessage({
       type: 'XCAST_HEALTH',
       port: targetPort,
+      token: targetToken,
     });
 
     if (health && health.connected) {
       const versionLabel = health.version ? ` v${health.version}` : '';
+      if (health.tokenValid === false) {
+        setStatusPill(
+          'disconnected',
+          '配对码不匹配',
+          `已检测到 XCast${versionLabel} (127.0.0.1:${health.port})，但配对码无效，请重新粘贴`
+        );
+        return health;
+      }
       setStatusPill(
         'connected',
         'XCast 已连接',
@@ -248,7 +301,7 @@
     updateActionButtonsState();
 
     const defaultPreviewText = '发送到 XCast 预览';
-    const defaultDownloadText = '按默认画质直接下载';
+    const defaultDownloadText = '按最高画质直接下载';
     if (autoDownload) {
       btnDownloadLabel.textContent = '正在提交下载任务...';
     } else {
@@ -274,7 +327,7 @@
         : '';
       const msg =
         result.mode === 'download'
-          ? `已按默认画质加入 XCast 下载队列${cookieHint}`
+          ? `已按最高画质加入 XCast 下载队列${cookieHint}`
           : `已发送至 XCast 预览解析${cookieHint}`;
       showFeedback('success', msg);
       setStatusPill(
@@ -293,6 +346,14 @@
       setSettingsOpen(true);
       inputToken.focus();
       inputToken.select();
+      return;
+    }
+
+    if (result && result.code === 'TIMEOUT') {
+      showFeedback(
+        'warning',
+        result.error || '请求处理较慢，请在 XCast 队列中查看'
+      );
       return;
     }
 
@@ -344,7 +405,7 @@
     inputToken.value = settings.bridgeToken;
     updateSettingsSummary();
 
-    const health = await refreshHealth(settings.bridgePort);
+    const health = await refreshHealth(settings.bridgePort, settings.bridgeToken);
     if (health && health.connected) {
       const ver = health.version ? ` v${health.version}` : '';
       if (!settings.bridgeToken) {
@@ -352,8 +413,18 @@
           'warning',
           `已保存端口并检测到 XCast${ver}，但尚未填写配对码`
         );
+      } else if (health.tokenValid === false) {
+        showSettingsFeedback(
+          'error',
+          `已连接 XCast${ver}，但配对码不匹配，请从 XCast 设置中重新复制最新配对码`
+        );
       } else {
-        showSettingsFeedback('success', `设置已保存，已连通 XCast${ver}`);
+        showSettingsFeedback(
+          'success',
+          health.tokenValid === true
+            ? `设置已保存，已连通 XCast${ver} 且配对码校验通过`
+            : `设置已保存，已连通 XCast${ver}`
+        );
       }
     } else {
       showSettingsFeedback(
@@ -371,29 +442,42 @@
       return;
     }
 
+    const tokenDraftRaw = inputToken.value.trim();
+    const tokenDraft = /^[a-fA-F0-9]{16,128}$/.test(tokenDraftRaw)
+      ? tokenDraftRaw.toLowerCase()
+      : tokenDraftRaw;
+
     btnTestConnection.disabled = true;
     showSettingsFeedback('neutral', `正在测试 127.0.0.1:${parsedPort}...`);
 
-    const health = await refreshHealth(parsedPort);
+    const health = await refreshHealth(parsedPort, tokenDraft);
     btnTestConnection.disabled = false;
 
     if (health && health.connected) {
       const ver = health.version ? ` v${health.version}` : '';
-      const tokenDraft = inputToken.value.trim();
       if (!tokenDraft) {
         showSettingsFeedback(
           'warning',
           `已连通 XCast${ver}（127.0.0.1:${parsedPort}），请粘贴配对码并保存`
         );
+      } else if (health.tokenValid === false) {
+        showSettingsFeedback(
+          'error',
+          `已连通 XCast${ver}，但配对码不匹配，请从 XCast 设置页重新复制最新配对码`
+        );
       } else if (tokenDraft !== settings.bridgeToken || parsedPort !== settings.bridgePort) {
         showSettingsFeedback(
           'success',
-          `已连通 XCast${ver}，请点击「保存设置」应用当前修改`
+          health.tokenValid === true
+            ? `连通且配对码校验通过（XCast${ver}），请点击「保存设置」应用当前修改`
+            : `已连通 XCast${ver}，请点击「保存设置」应用当前修改`
         );
       } else {
         showSettingsFeedback(
           'success',
-          `连通正常：XCast${ver}（127.0.0.1:${parsedPort}）`
+          health.tokenValid === true
+            ? `连通正常且配对码有效：XCast${ver}（127.0.0.1:${parsedPort}）`
+            : `连通正常：XCast${ver}（127.0.0.1:${parsedPort}）`
         );
       }
     } else {

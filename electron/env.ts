@@ -23,18 +23,46 @@ const execFileAsync = promisify(execFile);
 const YTDLP_OUTDATED_DAYS = 45;
 const YTDLP_LATEST_RELEASE_API = 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest';
 
-const PROXY_ENV_KEYS = [
-  'HTTP_PROXY',
-  'HTTPS_PROXY',
-  'ALL_PROXY',
-  'FTP_PROXY',
-  'NO_PROXY',
+const PROXY_ENV_KEYS_LOWER = new Set([
   'http_proxy',
   'https_proxy',
   'all_proxy',
   'ftp_proxy',
   'no_proxy',
-];
+]);
+
+const staleManagedYtdlpFingerprints = new Set<string>();
+
+function getBinaryFingerprint(filePath: string): string | null {
+  try {
+    const stat = fs.statSync(filePath);
+    return `${filePath}|${stat.size}|${Math.trunc(stat.mtimeMs)}`;
+  } catch {
+    return null;
+  }
+}
+
+function cleanupStaleUpgradeBackups(): void {
+  try {
+    const binDir = getManagedBinDir();
+    if (!fs.existsSync(binDir)) return;
+    for (const entry of fs.readdirSync(binDir)) {
+      if (
+        entry.startsWith('.yt-dlp-bak-') ||
+        entry.startsWith('.ytdlp-bundle-bak-') ||
+        entry.startsWith('.ytdlp-upgrade-')
+      ) {
+        try {
+          fs.rmSync(path.join(binDir, entry), { recursive: true, force: true });
+        } catch {
+          // ignore locked files still in use on Windows
+        }
+      }
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+}
 
 const KNOWN_BROWSERS: Array<{ appName: string; id: string }> = [
   { appName: 'Google Chrome.app', id: 'chrome' },
@@ -45,13 +73,15 @@ const KNOWN_BROWSERS: Array<{ appName: string; id: string }> = [
   { appName: 'Vivaldi.app', id: 'vivaldi' },
 ];
 
+const LOCAL_APP_DATA = process.env.LOCALAPPDATA?.trim() || '';
+
 const KNOWN_BROWSERS_WIN: Array<{ id: string; paths: string[] }> = [
   {
     id: 'chrome',
     paths: [
       'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
       'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-      path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      ...(LOCAL_APP_DATA ? [path.join(LOCAL_APP_DATA, 'Google', 'Chrome', 'Application', 'chrome.exe')] : []),
     ],
   },
   {
@@ -65,7 +95,9 @@ const KNOWN_BROWSERS_WIN: Array<{ id: string; paths: string[] }> = [
     id: 'brave',
     paths: [
       'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
-      path.join(process.env.LOCALAPPDATA || '', 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      ...(LOCAL_APP_DATA
+        ? [path.join(LOCAL_APP_DATA, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe')]
+        : []),
     ],
   },
   {
@@ -78,7 +110,7 @@ const KNOWN_BROWSERS_WIN: Array<{ id: string; paths: string[] }> = [
   {
     id: 'vivaldi',
     paths: [
-      path.join(process.env.LOCALAPPDATA || '', 'Vivaldi', 'Application', 'vivaldi.exe'),
+      ...(LOCAL_APP_DATA ? [path.join(LOCAL_APP_DATA, 'Vivaldi', 'Application', 'vivaldi.exe')] : []),
       'C:\\Program Files\\Vivaldi\\Application\\vivaldi.exe',
     ],
   },
@@ -181,26 +213,36 @@ export function findBinaryWithSource(
   }
 
   // Priority 2: Managed auto-upgraded binary in userData/bin
+  // Priority 3: Bundled zero-dependency binary shipped inside app resources/bin
+  // If detectEnvironment already verified that bundled yt-dlp is newer than a stale managed copy,
+  // prefer bundled so client upgrades are not shadowed by an older userData/bin binary.
   const managed =
     name === 'yt-dlp' ? resolveYtdlpInDir(getManagedBinDir()) : path.join(getManagedBinDir(), binName);
-  if (managed && isExecutable(managed)) {
-    return { path: managed, source: 'managed' };
-  }
-
-  // Priority 3: Bundled zero-dependency binary shipped inside app resources/bin
   const bundled =
     name === 'yt-dlp' ? resolveYtdlpInDir(getBundledBinDir()) : path.join(getBundledBinDir(), binName);
-  if (bundled && isExecutable(bundled)) {
+  const managedOk = Boolean(managed && isExecutable(managed));
+  const bundledOk = Boolean(bundled && isExecutable(bundled));
+
+  if (managedOk && managed) {
+    const fp = name === 'yt-dlp' ? getBinaryFingerprint(managed) : null;
+    const isStaleManaged = Boolean(fp && bundledOk && staleManagedYtdlpFingerprints.has(fp));
+    if (!isStaleManaged) {
+      return { path: managed, source: 'managed' };
+    }
+  }
+
+  if (bundledOk && bundled) {
     return { path: bundled, source: 'bundled' };
   }
 
   // Priority 4: System installed binary
   const home = os.homedir();
+  const winLocalAppData = process.env.LOCALAPPDATA?.trim() || '';
   const candidates: string[] =
     process.platform === 'win32'
       ? [
           path.join(home, 'scoop', 'shims', binName),
-          path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Links', binName),
+          ...(winLocalAppData ? [path.join(winLocalAppData, 'Microsoft', 'WinGet', 'Links', binName)] : []),
         ]
       : [
           `/opt/homebrew/bin/${binName}`,
@@ -212,8 +254,9 @@ export function findBinaryWithSource(
           path.join(home, 'anaconda3', 'bin', binName),
         ];
 
-  const envPath = process.env.PATH || '';
-  for (const segment of envPath.split(path.delimiter)) {
+  const rawEnvPath =
+    Object.entries(process.env).find(([k]) => k.toLowerCase() === 'path')?.[1] || process.env.PATH || '';
+  for (const segment of rawEnvPath.split(path.delimiter)) {
     if (segment.trim()) {
       candidates.push(path.join(segment.trim(), binName));
     }
@@ -256,28 +299,36 @@ export function buildSpawnEnv(
         ]),
   ].filter(Boolean);
 
-  const existing = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-  const merged = Array.from(new Set([...extraDirs, ...existing]));
+  // Deduplicate Path/PATH keys across platforms (Windows uses "Path" by default;
+  // spreading process.env into a plain object would otherwise leave both "Path" and "PATH").
+  const env: NodeJS.ProcessEnv = {};
+  const existingPathSegments: string[] = [];
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    const lower = key.toLowerCase();
+    if (lower === 'path') {
+      for (const seg of value.split(path.delimiter)) {
+        if (seg.trim()) existingPathSegments.push(seg.trim());
+      }
+      continue;
+    }
+    if (proxyMode === 'direct' && PROXY_ENV_KEYS_LOWER.has(lower)) {
+      continue;
+    }
+    env[key] = value;
+  }
 
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    PATH: merged.join(path.delimiter),
-    LANG: process.env.LANG || 'en_US.UTF-8',
-    LC_ALL: process.env.LC_ALL || 'en_US.UTF-8',
-    PYTHONUTF8: '1',
-    PYTHONIOENCODING: 'utf-8',
-  };
+  const merged = Array.from(new Set([...extraDirs, ...existingPathSegments]));
+  env.PATH = merged.join(path.delimiter);
+  env.LANG = env.LANG || 'en_US.UTF-8';
+  env.LC_ALL = env.LC_ALL || 'en_US.UTF-8';
+  env.PYTHONUTF8 = '1';
+  env.PYTHONIOENCODING = 'utf-8';
 
   // Static-linked OpenSSL inside bundled ffmpeg requires an explicit CA bundle on macOS
   // when yt-dlp delegates HTTPS stream clipping (--download-sections) or HLS directly to ffmpeg.
   if (process.platform === 'darwin' && !env.SSL_CERT_FILE && fs.existsSync('/etc/ssl/cert.pem')) {
     env.SSL_CERT_FILE = '/etc/ssl/cert.pem';
-  }
-
-  if (proxyMode === 'direct') {
-    for (const key of PROXY_ENV_KEYS) {
-      delete env[key];
-    }
   }
 
   return env;
@@ -342,26 +393,27 @@ export function parseElectronProxyResult(raw: string): string | null {
   }
 
   for (const part of parts) {
-    if (part.toUpperCase() === 'DIRECT') {
+    const upper = part.toUpperCase();
+    if (upper === 'DIRECT') {
       return null;
     }
-    if (part.startsWith('PROXY ')) {
+    if (upper.startsWith('PROXY ')) {
       const hostPort = part.slice('PROXY '.length).trim();
       return hostPort.includes('://') ? hostPort : `http://${hostPort}`;
     }
-    if (part.startsWith('HTTPS ')) {
+    if (upper.startsWith('HTTPS ')) {
       const hostPort = part.slice('HTTPS '.length).trim();
       return hostPort.includes('://') ? hostPort : `https://${hostPort}`;
     }
-    if (part.startsWith('SOCKS5 ')) {
+    if (upper.startsWith('SOCKS5 ')) {
       const hostPort = part.slice('SOCKS5 '.length).trim();
       return `socks5h://${hostPort}`;
     }
-    if (part.startsWith('SOCKS4 ')) {
+    if (upper.startsWith('SOCKS4 ')) {
       const hostPort = part.slice('SOCKS4 '.length).trim();
-      return `socks5h://${hostPort}`;
+      return `socks4a://${hostPort}`;
     }
-    if (part.startsWith('SOCKS ')) {
+    if (upper.startsWith('SOCKS ')) {
       const hostPort = part.slice('SOCKS '.length).trim();
       return `socks5h://${hostPort}`;
     }
@@ -589,11 +641,8 @@ export async function getDiskSpace(targetDir?: string): Promise<DiskSpaceInfo | 
   let probePath = path.resolve(startDir);
 
   try {
-    // Walk upward until an existing directory is found (handles not-yet-created subfolders)
-    for (let i = 0; i < 8; i += 1) {
-      if (fs.existsSync(probePath)) {
-        break;
-      }
+    // Walk upward until an existing directory is found (handles deeply nested not-yet-created subfolders)
+    while (!fs.existsSync(probePath)) {
       const parent = path.dirname(probePath);
       if (parent === probePath) break;
       probePath = parent;
@@ -621,7 +670,9 @@ export async function detectEnvironment(
   settings?: Partial<AppSettings>,
   runtimeStatus?: { bridgeRunning?: boolean; bridgePort?: number }
 ): Promise<EnvironmentInfo> {
-  const ytdlpLookup = findBinaryWithSource('yt-dlp', settings?.customYtdlpPath);
+  cleanupStaleUpgradeBackups();
+
+  let ytdlpLookup = findBinaryWithSource('yt-dlp', settings?.customYtdlpPath);
   const ffmpegLookup = findBinaryWithSource('ffmpeg', settings?.customFfmpegPath);
 
   let ffprobeLookup: { path: string | null; source: BinarySource } = { path: null, source: null };
@@ -637,12 +688,43 @@ export async function detectEnvironment(
 
   const env = buildSpawnEnv(ytdlpLookup.path, ffmpegLookup.path, settings?.proxyMode);
 
-  const [ytdlpVersion, ffmpegVersion, ffprobeVersion, resolvedSystemProxy] = await Promise.all([
-    getToolVersion(ytdlpLookup.path, ['--version'], env),
-    getToolVersion(ffmpegLookup.path, ['-version'], env),
-    getToolVersion(ffprobeLookup.path, ['-version'], env),
-    resolveSystemProxy('https://x.com'),
-  ]);
+  // When both managed and bundled yt-dlp exist (and user has no custom override),
+  // compare versions so upgrading the XCast app bundle isn't shadowed by an older managed binary.
+  const bundledYtdlpPath =
+    ytdlpLookup.source === 'managed' && !settings?.customYtdlpPath?.trim()
+      ? resolveYtdlpInDir(getBundledBinDir())
+      : null;
+
+  const [rawYtdlpVersion, bundledYtdlpVersion, ffmpegVersion, ffprobeVersion, resolvedSystemProxy] =
+    await Promise.all([
+      getToolVersion(ytdlpLookup.path, ['--version'], env),
+      bundledYtdlpPath && isExecutable(bundledYtdlpPath)
+        ? getToolVersion(bundledYtdlpPath, ['--version'], env)
+        : Promise.resolve(null),
+      getToolVersion(ffmpegLookup.path, ['-version'], env),
+      getToolVersion(ffprobeLookup.path, ['-version'], env),
+      resolveSystemProxy('https://x.com'),
+    ]);
+
+  let ytdlpVersion = rawYtdlpVersion;
+  if (
+    ytdlpLookup.source === 'managed' &&
+    ytdlpLookup.path &&
+    bundledYtdlpPath &&
+    bundledYtdlpVersion &&
+    (!rawYtdlpVersion || compareDotVersions(bundledYtdlpVersion, rawYtdlpVersion) > 0)
+  ) {
+    const fp = getBinaryFingerprint(ytdlpLookup.path);
+    if (fp) {
+      staleManagedYtdlpFingerprints.add(fp);
+    }
+    logger.info(
+      'env',
+      `Bundled yt-dlp (${bundledYtdlpVersion}) is newer than managed (${rawYtdlpVersion || 'unknown'}); preferring bundled`
+    );
+    ytdlpLookup = { path: bundledYtdlpPath, source: 'bundled' };
+    ytdlpVersion = bundledYtdlpVersion;
+  }
 
   const ytdlpAgeDays = computeYtdlpVersionAgeDays(ytdlpVersion);
   const ytdlpOutdated = ytdlpAgeDays !== null && ytdlpAgeDays > YTDLP_OUTDATED_DAYS;
@@ -762,9 +844,11 @@ async function curlDownloadFile(
   await new Promise<void>((resolve, reject) => {
     const child = spawn('curl', args, {
       env,
+      detached: process.platform !== 'win32',
       windowsHide: true,
       stdio: ['ignore', 'ignore', 'pipe'],
     });
+    activeToolProbes.add(child);
     let stderrTail = '';
     let lastPct = -1;
 
@@ -785,8 +869,12 @@ async function curlDownloadFile(
       }
     });
 
-    child.on('error', (err) => reject(err));
+    child.on('error', (err) => {
+      activeToolProbes.delete(child);
+      reject(err);
+    });
     child.on('close', (code) => {
+      activeToolProbes.delete(child);
       if (code === 0) {
         resolve();
       } else {
@@ -860,174 +948,235 @@ function findFileRecursive(dir: string, targetName: string): string | null {
   return null;
 }
 
+let activeYtdlpUpgradePromise: Promise<YtdlpUpgradeResult> | null = null;
+const activeUpgradeListeners = new Set<(event: YtdlpUpgradeEvent) => void>();
+
 export async function upgradeYtdlp(
   settings: AppSettings,
   onProgress?: (event: YtdlpUpgradeEvent) => void
 ): Promise<YtdlpUpgradeResult> {
-  const emit = (ev: YtdlpUpgradeEvent) => {
+  if (onProgress) {
+    activeUpgradeListeners.add(onProgress);
+  }
+  if (activeYtdlpUpgradePromise) {
+    return activeYtdlpUpgradePromise.finally(() => {
+      if (onProgress) {
+        activeUpgradeListeners.delete(onProgress);
+      }
+    });
+  }
+
+  const runUpgrade = async (): Promise<YtdlpUpgradeResult> => {
+    const emit = (ev: YtdlpUpgradeEvent) => {
+      for (const listener of Array.from(activeUpgradeListeners)) {
+        try {
+          listener(ev);
+        } catch {
+          // ignore listener errors
+        }
+      }
+    };
+
+    const env = buildSpawnEnv(null, null, settings.proxyMode);
+    const isDirect = settings.proxyMode === 'direct';
+    const proxy = await resolveEffectiveProxy(settings, YTDLP_LATEST_RELEASE_API);
+
+    const binDir = getManagedBinDir();
+    const bundleDir = getManagedYtdlpBundleDir();
+    const targetPath = getManagedYtdlpPath();
+    const legacySinglePath = path.join(binDir, 'yt-dlp');
+    const tmpDir = path.join(binDir, `.ytdlp-upgrade-${randomUUID()}`);
+
     try {
-      onProgress?.(ev);
-    } catch {
-      // ignore listener errors
+      emit({ stage: 'checking', message: '正在连接 GitHub Releases 获取最新版本信息...', progress: 5 });
+      const rawRelease = await curlFetchText(YTDLP_LATEST_RELEASE_API, proxy, isDirect, env, 20);
+      const release = JSON.parse(rawRelease) as GitHubLatestRelease;
+      const tag = release.tag_name?.trim();
+      const assets = release.assets || [];
+      const isWin = process.platform === 'win32';
+      const assetName = isWin ? 'yt-dlp.exe' : 'yt-dlp_macos.zip';
+      const targetAsset = assets.find((a) => a.name === assetName);
+      const checksumAsset = assets.find((a) => a.name === 'SHA2-256SUMS');
+
+      if (!tag || !targetAsset?.browser_download_url || !checksumAsset?.browser_download_url) {
+        throw new Error(`未在最新 GitHub Release 中找到 ${assetName} 或 SHA2-256SUMS 校验文件。`);
+      }
+
+      fs.mkdirSync(tmpDir, { recursive: true });
+      const tmpDownload = path.join(tmpDir, assetName);
+
+      emit({ stage: 'downloading', message: `正在下载校验文件 SHA2-256SUMS (${tag})...`, progress: 12 });
+      const checksumText = await curlFetchText(
+        checksumAsset.browser_download_url,
+        proxy,
+        isDirect,
+        env,
+        20
+      );
+      const escapedName = assetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const exactLineRe = new RegExp(`^([a-f0-9]{64})\\s+\\*?${escapedName}$`, 'i');
+      let expectedHash: string | undefined;
+      for (const rawLine of checksumText.split(/\r?\n/)) {
+        const match = rawLine.trim().match(exactLineRe);
+        if (match) {
+          expectedHash = match[1].toLowerCase();
+          break;
+        }
+      }
+      if (!expectedHash) {
+        throw new Error(`无法从 SHA2-256SUMS 解析有效的 ${assetName} 哈希值。`);
+      }
+
+      emit({ stage: 'downloading', message: `正在下载独立版 ${assetName} (${tag})...`, progress: 18 });
+      await curlDownloadFile(targetAsset.browser_download_url, tmpDownload, proxy, isDirect, env, (pct) => {
+        const mapped = 18 + Math.round(pct * 0.64); // 18..82
+        emit({
+          stage: 'downloading',
+          message: `正在下载 ${assetName} (${tag})... ${pct}%`,
+          progress: mapped,
+        });
+      });
+
+      emit({ stage: 'verifying', message: '正在校验 SHA-256 完整性签名...', progress: 85 });
+      const actualHash = await computeFileSha256(tmpDownload);
+      if (actualHash !== expectedHash) {
+        throw new Error(`SHA-256 校验失败：期望 ${expectedHash.slice(0, 12)}...，实际 ${actualHash.slice(0, 12)}...`);
+      }
+
+      let verifiedVersion: string | null = null;
+
+      if (isWin) {
+        emit({ stage: 'installing', message: '正在验证 Windows 版 yt-dlp.exe...', progress: 92 });
+        verifiedVersion = await getToolVersion(tmpDownload, ['--version'], env);
+        if (!verifiedVersion) {
+          throw new Error('新下载的 yt-dlp.exe 无法正常执行 --version 验证。');
+        }
+        fs.mkdirSync(binDir, { recursive: true });
+        const backupExe = path.join(binDir, `.yt-dlp-bak-${randomUUID()}.exe`);
+        if (fs.existsSync(targetPath)) {
+          fs.renameSync(targetPath, backupExe);
+        }
+        try {
+          fs.renameSync(tmpDownload, targetPath);
+        } catch (moveErr) {
+          if (!fs.existsSync(targetPath) && fs.existsSync(backupExe)) {
+            try {
+              fs.renameSync(backupExe, targetPath);
+            } catch {
+              // ignore rollback failure
+            }
+          }
+          throw moveErr;
+        }
+        // Best-effort cleanup of backup outside atomic swap (old exe may still be locked on Windows)
+        if (fs.existsSync(backupExe)) {
+          try {
+            fs.rmSync(backupExe, { force: true });
+          } catch (cleanupErr) {
+            logger.warn('env', `Deferred cleanup of locked backup ${path.basename(backupExe)}`, cleanupErr);
+          }
+        }
+      } else {
+        const extractDir = path.join(tmpDir, 'extracted');
+        fs.mkdirSync(extractDir, { recursive: true });
+        emit({ stage: 'installing', message: '正在解压并验证秒启版可执行程序...', progress: 91 });
+        await execFileAsync('unzip', ['-o', '-q', tmpDownload, '-d', extractDir], {
+          env,
+          timeout: 60000,
+        });
+        fs.rmSync(tmpDownload, { force: true });
+
+        const extractedExe = findFileRecursive(extractDir, 'yt-dlp_macos');
+        if (!extractedExe) {
+          throw new Error('压缩包中未找到 yt-dlp_macos 可执行文件。');
+        }
+        const extractedBundleRoot = path.dirname(extractedExe);
+        fs.chmodSync(extractedExe, 0o755);
+
+        verifiedVersion = await getToolVersion(extractedExe, ['--version'], env);
+        if (!verifiedVersion) {
+          throw new Error('新下载的 yt-dlp 无法正常执行 --version 验证。');
+        }
+
+        const backupDir = path.join(binDir, `.ytdlp-bundle-bak-${randomUUID()}`);
+        if (fs.existsSync(bundleDir)) {
+          fs.renameSync(bundleDir, backupDir);
+        }
+        try {
+          fs.renameSync(extractedBundleRoot, bundleDir);
+        } catch (moveErr) {
+          if (!fs.existsSync(bundleDir) && fs.existsSync(backupDir)) {
+            try {
+              fs.renameSync(backupDir, bundleDir);
+            } catch {
+              // ignore rollback failure
+            }
+          }
+          throw moveErr;
+        }
+        // Best-effort cleanup of old bundle outside atomic swap
+        if (fs.existsSync(backupDir)) {
+          try {
+            fs.rmSync(backupDir, { recursive: true, force: true });
+          } catch (cleanupErr) {
+            logger.warn('env', `Deferred cleanup of backup dir ${path.basename(backupDir)}`, cleanupErr);
+          }
+        }
+
+        if (fs.existsSync(legacySinglePath)) {
+          try {
+            fs.rmSync(legacySinglePath, { force: true });
+          } catch {
+            // ignore legacy single cleanup failure
+          }
+        }
+      }
+
+      staleManagedYtdlpFingerprints.clear();
+      logger.info('env', `Upgraded managed yt-dlp to ${verifiedVersion} at ${targetPath}`);
+
+      const overrideHint = settings.customYtdlpPath.trim()
+        ? '（提示：当前设置了自定义 yt-dlp 路径，清空后即可启用内置最新版）'
+        : '';
+      const msg = `yt-dlp 已成功升级至 ${verifiedVersion}${overrideHint}`;
+      emit({
+        stage: 'completed',
+        message: msg,
+        progress: 100,
+        version: verifiedVersion,
+        binaryPath: targetPath,
+      });
+
+      return {
+        success: true,
+        version: verifiedVersion,
+        binaryPath: targetPath,
+        message: msg,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '升级 yt-dlp 失败';
+      logger.error('env', 'upgradeYtdlp failed', err);
+      emit({ stage: 'error', message: `升级失败：${message}` });
+      return {
+        success: false,
+        message: `升级失败：${message}`,
+      };
+    } finally {
+      try {
+        if (fs.existsSync(tmpDir)) {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      } catch {
+        // ignore cleanup error
+      }
     }
   };
 
-  const env = buildSpawnEnv(null, null, settings.proxyMode);
-  const isDirect = settings.proxyMode === 'direct';
-  const proxy = await resolveEffectiveProxy(settings, YTDLP_LATEST_RELEASE_API);
-
-  const binDir = getManagedBinDir();
-  const bundleDir = getManagedYtdlpBundleDir();
-  const targetPath = getManagedYtdlpPath();
-  const legacySinglePath = path.join(binDir, 'yt-dlp');
-  const tmpDir = path.join(binDir, `.ytdlp-upgrade-${randomUUID()}`);
-
-  try {
-    emit({ stage: 'checking', message: '正在连接 GitHub Releases 获取最新版本信息...', progress: 5 });
-    const rawRelease = await curlFetchText(YTDLP_LATEST_RELEASE_API, proxy, isDirect, env, 20);
-    const release = JSON.parse(rawRelease) as GitHubLatestRelease;
-    const tag = release.tag_name?.trim();
-    const assets = release.assets || [];
-    const isWin = process.platform === 'win32';
-    const assetName = isWin ? 'yt-dlp.exe' : 'yt-dlp_macos.zip';
-    const targetAsset = assets.find((a) => a.name === assetName);
-    const checksumAsset = assets.find((a) => a.name === 'SHA2-256SUMS');
-
-    if (!tag || !targetAsset?.browser_download_url || !checksumAsset?.browser_download_url) {
-      throw new Error(`未在最新 GitHub Release 中找到 ${assetName} 或 SHA2-256SUMS 校验文件。`);
+  activeYtdlpUpgradePromise = runUpgrade().finally(() => {
+    activeYtdlpUpgradePromise = null;
+    if (onProgress) {
+      activeUpgradeListeners.delete(onProgress);
     }
-
-    fs.mkdirSync(tmpDir, { recursive: true });
-    const tmpDownload = path.join(tmpDir, assetName);
-
-    emit({ stage: 'downloading', message: `正在下载校验文件 SHA2-256SUMS (${tag})...`, progress: 12 });
-    const checksumText = await curlFetchText(
-      checksumAsset.browser_download_url,
-      proxy,
-      isDirect,
-      env,
-      20
-    );
-    const escapedName = assetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const expectedLine = checksumText
-      .split(/\r?\n/)
-      .find((line) => new RegExp(`\\b${escapedName}$`).test(line.trim()));
-    const expectedHash = expectedLine?.trim().split(/\s+/)[0]?.toLowerCase();
-    if (!expectedHash || !/^[a-f0-9]{64}$/.test(expectedHash)) {
-      throw new Error(`无法从 SHA2-256SUMS 解析有效的 ${assetName} 哈希值。`);
-    }
-
-    emit({ stage: 'downloading', message: `正在下载独立版 ${assetName} (${tag})...`, progress: 18 });
-    await curlDownloadFile(targetAsset.browser_download_url, tmpDownload, proxy, isDirect, env, (pct) => {
-      const mapped = 18 + Math.round(pct * 0.64); // 18..82
-      emit({
-        stage: 'downloading',
-        message: `正在下载 ${assetName} (${tag})... ${pct}%`,
-        progress: mapped,
-      });
-    });
-
-    emit({ stage: 'verifying', message: '正在校验 SHA-256 完整性签名...', progress: 85 });
-    const actualHash = await computeFileSha256(tmpDownload);
-    if (actualHash !== expectedHash) {
-      throw new Error(`SHA-256 校验失败：期望 ${expectedHash.slice(0, 12)}...，实际 ${actualHash.slice(0, 12)}...`);
-    }
-
-    let verifiedVersion: string | null = null;
-
-    if (isWin) {
-      emit({ stage: 'installing', message: '正在验证 Windows 版 yt-dlp.exe...', progress: 92 });
-      verifiedVersion = await getToolVersion(tmpDownload, ['--version'], env);
-      if (!verifiedVersion) {
-        throw new Error('新下载的 yt-dlp.exe 无法正常执行 --version 验证。');
-      }
-      fs.mkdirSync(binDir, { recursive: true });
-      const backupExe = path.join(binDir, `.yt-dlp-bak-${randomUUID()}.exe`);
-      if (fs.existsSync(targetPath)) {
-        fs.renameSync(targetPath, backupExe);
-      }
-      try {
-        fs.renameSync(tmpDownload, targetPath);
-        if (fs.existsSync(backupExe)) fs.rmSync(backupExe, { force: true });
-      } catch (moveErr) {
-        if (!fs.existsSync(targetPath) && fs.existsSync(backupExe)) {
-          fs.renameSync(backupExe, targetPath);
-        }
-        throw moveErr;
-      }
-    } else {
-      const extractDir = path.join(tmpDir, 'extracted');
-      fs.mkdirSync(extractDir, { recursive: true });
-      emit({ stage: 'installing', message: '正在解压并验证秒启版可执行程序...', progress: 91 });
-      await execFileAsync('unzip', ['-o', '-q', tmpDownload, '-d', extractDir], { timeout: 60000 });
-      fs.rmSync(tmpDownload, { force: true });
-
-      const extractedExe = findFileRecursive(extractDir, 'yt-dlp_macos');
-      if (!extractedExe) {
-        throw new Error('压缩包中未找到 yt-dlp_macos 可执行文件。');
-      }
-      const extractedBundleRoot = path.dirname(extractedExe);
-      fs.chmodSync(extractedExe, 0o755);
-
-      verifiedVersion = await getToolVersion(extractedExe, ['--version'], env);
-      if (!verifiedVersion) {
-        throw new Error('新下载的 yt-dlp 无法正常执行 --version 验证。');
-      }
-
-      const backupDir = path.join(binDir, `.ytdlp-bundle-bak-${randomUUID()}`);
-      if (fs.existsSync(bundleDir)) {
-        fs.renameSync(bundleDir, backupDir);
-      }
-      try {
-        fs.renameSync(extractedBundleRoot, bundleDir);
-        fs.rmSync(backupDir, { recursive: true, force: true });
-      } catch (moveErr) {
-        if (!fs.existsSync(bundleDir) && fs.existsSync(backupDir)) {
-          fs.renameSync(backupDir, bundleDir);
-        }
-        throw moveErr;
-      }
-
-      if (fs.existsSync(legacySinglePath)) {
-        fs.rmSync(legacySinglePath, { force: true });
-      }
-    }
-
-    logger.info('env', `Upgraded managed yt-dlp onedir bundle to ${verifiedVersion} at ${targetPath}`);
-
-    const overrideHint = settings.customYtdlpPath.trim()
-      ? '（提示：当前设置了自定义 yt-dlp 路径，清空后即可启用内置最新版）'
-      : '';
-    const msg = `yt-dlp 已成功升级至 ${verifiedVersion}${overrideHint}`;
-    emit({
-      stage: 'completed',
-      message: msg,
-      progress: 100,
-      version: verifiedVersion,
-      binaryPath: targetPath,
-    });
-
-    return {
-      success: true,
-      version: verifiedVersion,
-      binaryPath: targetPath,
-      message: msg,
-    };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : '升级 yt-dlp 失败';
-    logger.error('env', 'upgradeYtdlp failed', err);
-    emit({ stage: 'error', message: `升级失败：${message}` });
-    return {
-      success: false,
-      message: `升级失败：${message}`,
-    };
-  } finally {
-    try {
-      if (fs.existsSync(tmpDir)) {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      }
-    } catch {
-      // ignore cleanup error
-    }
-  }
+  });
+  return activeYtdlpUpgradePromise;
 }

@@ -10,6 +10,7 @@
 
   let hostEl = null;
   let shadowRoot = null;
+  let stackEl = null;
   let pillEl = null;
   let actionBtn = null;
   let quickBtn = null;
@@ -22,8 +23,47 @@
   let lastHref = '';
   let dismissedRoute = null;
   let isSending = false;
+  let sendSeq = 0;
   let resetStateTimer = null;
   let toastTimer = null;
+  let toastCleanupTimer = null;
+
+  const TWITCH_RESERVED_PATHS = new Set([
+    'directory',
+    'following',
+    'settings',
+    'search',
+    'downloads',
+    'jobs',
+    'p',
+    'videos',
+    'subscriptions',
+    'inventory',
+    'wallet',
+    'drops',
+    'turbo',
+    'moderator',
+    'login',
+    'signup',
+    'activity',
+    'messages',
+    'friends',
+    'payments',
+    'prime',
+    'bits',
+    'store',
+    'team',
+    'teams',
+    'u',
+    'popout',
+    'embed',
+    'broadcast',
+    'creatorcamp',
+    'safety',
+    'security',
+    'legal',
+    'privacy',
+  ]);
 
   const ICONS = {
     broadcast:
@@ -40,67 +80,90 @@
       '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
   };
 
+  function hostMatches(host, domain) {
+    return host === domain || host.endsWith(`.${domain}`);
+  }
+
   function matchCapturableKind(urlObj) {
     const host = (urlObj.hostname || '').toLowerCase();
     const pathname = urlObj.pathname || '/';
-    const search = urlObj.search || '';
+    const params = new URLSearchParams(urlObj.search || '');
 
-    if (host.includes('x.com') || host.includes('twitter.com')) {
+    if (hostMatches(host, 'x.com') || hostMatches(host, 'twitter.com')) {
       if (/^\/i\/broadcasts\/[^/?#]+/i.test(pathname)) return 'broadcast';
       if (/^\/i\/spaces\/[^/?#]+/i.test(pathname)) return 'space';
       if (/^\/(?:[^/]+|i\/web)\/status\/\d+/i.test(pathname)) return 'status';
       return null;
     }
 
-    if (host.includes('youtube.com')) {
-      if (pathname === '/watch' && new URLSearchParams(search).has('v')) return 'youtube-video';
+    if (hostMatches(host, 'youtube.com')) {
+      if (pathname === '/watch' && Boolean((params.get('v') || '').trim())) return 'youtube-video';
       if (/^\/shorts\/[^/?#]+/i.test(pathname)) return 'youtube-short';
       if (/^\/live\/[^/?#]+/i.test(pathname)) return 'youtube-live';
-      if (pathname === '/playlist' && new URLSearchParams(search).has('list')) return 'youtube-playlist';
+      if (/^\/@[^/?#]+\/live\/?$/i.test(pathname)) return 'youtube-live';
+      if (pathname === '/playlist' && Boolean((params.get('list') || '').trim())) return 'youtube-playlist';
       return null;
     }
 
-    if (host.includes('instagram.com')) {
-      if (/^\/(reel|reels|p|stories|tv)\/[^/?#]+/i.test(pathname)) return 'instagram';
+    if (hostMatches(host, 'instagram.com')) {
+      if (/^\/(?:[^/]+\/)?(reel|reels|p|tv)\/[^/?#]+/i.test(pathname)) return 'instagram';
+      if (/^\/stories\/[^/?#]+/i.test(pathname)) return 'instagram';
       return null;
     }
 
-    if (host.includes('facebook.com')) {
+    if (hostMatches(host, 'facebook.com')) {
+      if (/^\/watch(?:\/live)?\/?$/i.test(pathname) && Boolean((params.get('v') || '').trim())) {
+        return 'facebook';
+      }
       if (
-        /^\/(watch|reel|videos|share\/v|share\/r)\b/i.test(pathname) ||
-        /\/videos\/\d+/i.test(pathname)
+        /^\/reel\/[^/?#]+/i.test(pathname) ||
+        /^\/share\/[vr]\/[^/?#]+/i.test(pathname) ||
+        /\/videos\/\d+/i.test(pathname) ||
+        (/^\/story\.php$/i.test(pathname) && Boolean((params.get('story_fbid') || '').trim()))
       ) {
         return 'facebook';
       }
       return null;
     }
 
-    if (host.includes('tiktok.com')) {
+    if (hostMatches(host, 'tiktok.com')) {
       if (/\/(video|photo)\/\d+/i.test(pathname)) return 'tiktok';
+      if (/^\/@[^/?#]+\/live\/?$/i.test(pathname)) return 'tiktok-live';
       return null;
     }
 
-    if (host.includes('bilibili.com')) {
-      if (host.startsWith('live.')) return pathname.length > 1 ? 'bilibili-live' : null;
-      if (/^\/(video|bangumi\/play)\/[^/?#]+/i.test(pathname)) return 'bilibili';
+    if (hostMatches(host, 'bilibili.com')) {
+      if (host === 'live.bilibili.com') {
+        return /^\/(?:blanc\/)?\d+\/?$/i.test(pathname) ? 'bilibili-live' : null;
+      }
+      if (/^\/(video|bangumi\/play|medialist\/play|list)\/[^/?#]+/i.test(pathname)) {
+        return 'bilibili';
+      }
       return null;
     }
 
-    if (host.includes('xiaohongshu.com')) {
+    if (hostMatches(host, 'xiaohongshu.com')) {
       if (/^\/(explore|discovery\/item|user\/profile\/[^/]+)\/[^/?#]+/i.test(pathname)) return 'xiaohongshu';
       return null;
     }
 
-    if (host.includes('douyin.com')) {
-      if (/^\/(video|note)\/\d+/i.test(pathname) || new URLSearchParams(search).has('modal_id')) {
+    if (hostMatches(host, 'douyin.com')) {
+      if (host === 'live.douyin.com') {
+        return /^\/\d+\/?$/i.test(pathname) ? 'douyin-live' : null;
+      }
+      if (/^\/(video|note)\/\d+/i.test(pathname) || Boolean((params.get('modal_id') || '').trim())) {
         return 'douyin';
       }
       return null;
     }
 
-    if (host.includes('twitch.tv')) {
-      if (host.startsWith('clips.') && pathname.length > 1) return 'twitch-clip';
-      if (/^\/(videos\/\d+|[^/]+\/clip\/[^/?#]+|[^/]+\/?$)/i.test(pathname) && pathname !== '/') {
+    if (hostMatches(host, 'twitch.tv')) {
+      if (host === 'clips.twitch.tv' && /^\/[^/?#]+/i.test(pathname)) return 'twitch-clip';
+      if (/^\/videos\/\d+/i.test(pathname) || /^\/[^/]+\/clip\/[^/?#]+/i.test(pathname)) {
+        return 'twitch';
+      }
+      const channelMatch = pathname.match(/^\/([a-zA-Z0-9_]+)\/?$/);
+      if (channelMatch && !TWITCH_RESERVED_PATHS.has(channelMatch[1].toLowerCase())) {
         return 'twitch';
       }
       return null;
@@ -317,8 +380,8 @@
     `;
   }
 
-  function ensureMounted() {
-    if (hostEl && document.contains(hostEl)) {
+  function ensureHostAndToast() {
+    if (hostEl && document.contains(hostEl) && stackEl && toastEl && toastTextEl) {
       return;
     }
 
@@ -334,7 +397,7 @@
     const styleEl = document.createElement('style');
     styleEl.textContent = getShadowStyles();
 
-    const stackEl = document.createElement('div');
+    stackEl = document.createElement('div');
     stackEl.className = 'xc-stack';
 
     toastEl = document.createElement('div');
@@ -343,6 +406,18 @@
     toastEl.setAttribute('aria-live', 'polite');
     toastTextEl = document.createElement('span');
     toastEl.appendChild(toastTextEl);
+
+    stackEl.appendChild(toastEl);
+    shadowRoot.appendChild(styleEl);
+    shadowRoot.appendChild(stackEl);
+    (document.documentElement || document.body).appendChild(hostEl);
+  }
+
+  function ensureMounted() {
+    ensureHostAndToast();
+    if (pillEl && stackEl && stackEl.contains(pillEl)) {
+      return;
+    }
 
     pillEl = document.createElement('div');
     pillEl.className = 'xc-pill';
@@ -392,12 +467,28 @@
     pillEl.appendChild(divider2);
     pillEl.appendChild(closeBtn);
 
-    stackEl.appendChild(toastEl);
     stackEl.appendChild(pillEl);
+  }
 
-    shadowRoot.appendChild(styleEl);
-    shadowRoot.appendChild(stackEl);
-    (document.documentElement || document.body).appendChild(hostEl);
+  function unmountPill() {
+    if (resetStateTimer) {
+      clearTimeout(resetStateTimer);
+      resetStateTimer = null;
+    }
+    if (pillEl && pillEl.parentNode) {
+      pillEl.parentNode.removeChild(pillEl);
+    }
+    pillEl = null;
+    actionBtn = null;
+    quickBtn = null;
+    iconWrap = null;
+    labelEl = null;
+    closeBtn = null;
+    isSending = false;
+
+    if (!toastTimer && !toastCleanupTimer) {
+      unmountWidget();
+    }
   }
 
   function unmountWidget() {
@@ -409,11 +500,16 @@
       clearTimeout(toastTimer);
       toastTimer = null;
     }
+    if (toastCleanupTimer) {
+      clearTimeout(toastCleanupTimer);
+      toastCleanupTimer = null;
+    }
     if (hostEl && hostEl.parentNode) {
       hostEl.parentNode.removeChild(hostEl);
     }
     hostEl = null;
     shadowRoot = null;
+    stackEl = null;
     pillEl = null;
     actionBtn = null;
     quickBtn = null;
@@ -448,12 +544,17 @@
   }
 
   function showToast(tone, message, durationMs) {
+    ensureHostAndToast();
     if (!toastEl || !toastTextEl) {
       return;
     }
     if (toastTimer) {
       clearTimeout(toastTimer);
       toastTimer = null;
+    }
+    if (toastCleanupTimer) {
+      clearTimeout(toastCleanupTimer);
+      toastCleanupTimer = null;
     }
     toastEl.dataset.tone = tone;
     toastTextEl.textContent = message;
@@ -463,6 +564,14 @@
         toastEl.classList.remove('xc-visible');
       }
       toastTimer = null;
+      if (!pillEl) {
+        toastCleanupTimer = setTimeout(() => {
+          toastCleanupTimer = null;
+          if (!pillEl && !toastTimer) {
+            unmountWidget();
+          }
+        }, 220);
+      }
     }, durationMs || 4200);
   }
 
@@ -471,7 +580,6 @@
       clearTimeout(resetStateTimer);
     }
     resetStateTimer = setTimeout(() => {
-      isSending = false;
       setPillState('idle', '发送到 XCast');
       resetStateTimer = null;
     }, delayMs);
@@ -493,6 +601,7 @@
       return;
     }
     isSending = true;
+    const reqSeq = ++sendSeq;
     if (resetStateTimer) {
       clearTimeout(resetStateTimer);
       resetStateTimer = null;
@@ -508,6 +617,11 @@
           autoDownload: Boolean(autoDownload),
         },
         (response) => {
+          if (reqSeq !== sendSeq) {
+            return;
+          }
+          isSending = false;
+
           const runtimeError = chrome.runtime.lastError;
           if (runtimeError) {
             setPillState('error', '发送失败');
@@ -525,6 +639,17 @@
                 : '已提交当前页面链接至 XCast 预览';
             showToast('success', detail, 2800);
             scheduleIdleReset(2600);
+            return;
+          }
+
+          if (response && response.code === 'TIMEOUT') {
+            setPillState('warning', '处理较慢');
+            showToast(
+              'warning',
+              response.error || '请求处理较慢，请在 XCast 队列中查看',
+              5200
+            );
+            scheduleIdleReset(3400);
             return;
           }
 
@@ -549,6 +674,10 @@
         }
       );
     } catch {
+      if (reqSeq !== sendSeq) {
+        return;
+      }
+      isSending = false;
       setPillState('error', '发送失败');
       showToast('error', '扩展上下文已失效，请刷新当前页面后重试', 4600);
       scheduleIdleReset(3000);
@@ -575,14 +704,25 @@
         }
       })() : '';
       lastHref = currentHref;
-      if (prevRoute !== currentRoute && dismissedRoute && dismissedRoute !== currentRoute) {
-        dismissedRoute = null;
+      if (prevRoute !== currentRoute) {
+        isSending = false;
+        sendSeq += 1;
+        if (resetStateTimer) {
+          clearTimeout(resetStateTimer);
+          resetStateTimer = null;
+        }
+        if (pillEl) {
+          setPillState('idle', '发送到 XCast');
+        }
+        if (dismissedRoute && dismissedRoute !== currentRoute) {
+          dismissedRoute = null;
+        }
       }
     }
 
     if (!kind || dismissedRoute === currentRoute) {
-      if (hostEl) {
-        unmountWidget();
+      if (pillEl) {
+        unmountPill();
       }
       return;
     }
@@ -601,18 +741,18 @@
       kind = null;
     }
     const currentRoute = getCurrentRouteKey();
-    if (!hostEl && kind && dismissedRoute !== currentRoute) {
+    if (!pillEl && kind && dismissedRoute !== currentRoute) {
       ensureMounted();
+    } else {
+      ensureHostAndToast();
     }
-    if (toastEl) {
-      const tone =
-        message.status === 'success'
-          ? 'success'
-          : message.status === 'warning'
-            ? 'warning'
-            : 'error';
-      showToast(tone, String(message.message || ''), 4500);
-    }
+    const tone =
+      message.status === 'success'
+        ? 'success'
+        : message.status === 'warning'
+          ? 'warning'
+          : 'error';
+    showToast(tone, String(message.message || ''), 4500);
   });
 
   window.addEventListener('popstate', evaluateRoute);

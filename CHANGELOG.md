@@ -2,6 +2,32 @@
 
 All notable changes to XCast will be documented in this file.
 
+## [1.0.1] - 2026-12-09
+
+Comprehensive quality, security, and cross-platform stability release based on a full codebase audit across the Electron main process, core media engine, renderer UI, companion extension, and test suites.
+
+### Core Media Engine, Parsing & AI Transcript
+- **Subtitle & Bilibili Danmaku Preservation**: Routed standalone subtitles and Bilibili `.xml` danmaku directly to the output directory (`-P subtitle:`) with staging-directory salvage before cleanup, and decoupled Bilibili danmaku from standard subtitles so both can be downloaded together.
+- **WAV / FLAC Audio & Live "Stop & Save" Hardening**: Disabled incompatible `--embed-thumbnail` for `wav` output, added `flac`/`wav` output detection, extended remux/finalize grace timeout to 5 minutes, salvaged staged `.part` streams with `ffmpeg -c copy` on stop-and-save, and switched Windows termination to `taskkill /T` to prevent orphan `ffmpeg.exe` processes.
+- **Share-Text & Platform URL Normalization**: Fixed no-space mobile share text extraction for Xiaohongshu, Douyin, and Bilibili while preserving exact `xsec_token` percent-encoding, stripping trailing punctuation safely, detecting Bilibili `?p=` / collection / series playlists, and sanitizing Windows reserved device filenames (`CON`, `NUL`, `COM1-9`, `LPT1-9`).
+- **AI Transcript Accuracy & Deadlock Fix**: Fixed CJK rolling auto-caption duplication, whitespace-only VTT/SRT blank lines, word-boundary merging (`Hi` vs `History`), angle-bracket text preservation (`x < 5`), extended HTML entity decoding, `>=100h` timestamps, and `NOTE-1` cue IDs; fixed `yt-dlp` stdout pipe deadlock and added graceful cleanup on exit.
+- **Format Selection, Stall Detection & Queue Resume**: Improved vertical/short-edge resolution matching, `preferH264` + MP4 AAC audio pairing, Douyin watermark deprioritization, ffmpeg progress heartbeat & zero-speed stall checks, zero-length clip validation, `shutdownAll` partial-file preservation, and precise `retryAllInterrupted()` filtering (never resurrecting manually canceled or paused tasks).
+
+### Electron Main Process, Updater, Watchlist & Security
+- **Updater & Quit Lifecycle Fixes**: Fixed the `beforeInstallHook` / `before-quit` permanent quit deadlock during updates; added default `app-update.yml` GitHub Releases fallback and safe manual-release guidance for unsigned macOS ad-hoc builds and Windows Portable builds.
+- **Live Watchlist Overhaul**: Aligned native live monitoring to `yt-dlp`-supported channels (**Twitch**, **YouTube Live** with automatic `/live` normalization, **Bilibili Live**, **Kick**, and direct X `/i/broadcasts/` & `/i/spaces/` links), fixed permanent `recording` deadlock via active-task reconciliation, reset `lastBroadcastId` on offline probes so fixed-room channels (e.g., Bilibili) re-record on subsequent streams, and added `AbortController` cancellation on stop/delete/disable.
+- **Windows & macOS System Integration**: Fixed Windows/Linux cold-start `xcast://` deep-link handling via `process.argv` and added `xcast:renderer-ready` handshake to prevent cold-start drops; fixed Windows `Path`/`PATH` and proxy env deduplication, `SOCKS4` -> `socks4a://` mapping, `D:\` root path authorization, `AppUserModelId`, and dark-mode startup flash; replaced 150ms tray menu rebuilds with state-signature deduplication and bilingual `zh-CN`/`en` tray and application menus with `settings-updated` sync.
+- **Storage, Engine Upgrade & Loopback Bridge Hardening**: Eliminated async vs `flushSync()` write races with generation guards and `mkdir` error handling, added Windows `EBUSY` rename retry, strict `clampInt` validation, `0600` atomic settings writes, and stricter filename template checks; added `upgradeYtdlp` single-flight locking and `managed` vs `bundled` version comparison; upgraded local bridge to 1.5 MB body limit, Bearer `tokenValid` verification on `GET /health`, async non-blocking auto-download, and immediate ephemeral cookie cleanup on error, task completion, and app exit.
+
+### Frontend UI, Themes & Bilingual i18n
+- **Light/Dark Theme & Contrast Polish**: Fixed light-mode unreadable badges and modal overlays (`OnboardingModal`, binary source badges) and eliminated initial dark-mode white flash without inline scripts (full CSP compliance).
+- **Complete `zh-CN` / `en` Coverage**: Completed full bilingual translations across all views, modals, toasts, and formatters (`src/utils/format.ts`), syncing `document.documentElement.lang` and live language switches.
+- **Capture, Settings, Queue & Watchlist UX**: Added direct local `saveTranscript` IPC (no redundant remote re-fetch), async sequence guards for playlist/transcript requests, fixed 9-platform pill toggling, filename template chip blur-overwrite & double-save toasts, inline clip-range validation, audio-only format selector visibility, batch import overflow retention (>100 links), `@@handle` duplication, strict `detectPlatformTag` hostname matching, and `minFreeSpaceMB` sidebar threshold alignment.
+
+### Companion Browser Extension (`v1.2.1`), Build & Tests
+- **Companion Extension `v1.2.1`**: Prevented `AbortError` request timeouts from falsely triggering `CLIENT_OFFLINE` and duplicate `xcast://` launches; fixed right-click context menu on HTML5 `<video>` elements sending `blob:` URLs; expanded `host_permissions` (`google.com`, `instagr.am`, `fb.com`, `bili2233.cn`, `live.douyin.com`, `web.facebook.com`), tightened content-script URL matchers, and added 9-platform badges plus live Bearer token validation in the popup.
+- **Build Scripts & Regression Suite**: Fixed Windows PowerShell extraction fallback and strict `yt-dlp.exe` SHA-256 enforcement in `scripts/fetch-binaries.mjs`; expanded `tests/unit.test.cjs` to 7 offline regression suites and updated `tests/e2e.test.cjs`.
+
 ## [1.0.0] - 2026-12-09
 
 ### Highlights

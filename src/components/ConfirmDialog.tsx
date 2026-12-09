@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { WarningCircle, X } from '@phosphor-icons/react';
+import { useI18n } from '../i18n';
 
 export interface ConfirmDialogOptions {
   title: string;
@@ -25,6 +26,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onCancel,
   onConfirm,
 }) => {
+  const { t } = useI18n();
   const [checked, setChecked] = useState(false);
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -106,7 +108,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
                 </div>
                 <button
                   type="button"
-                  aria-label="关闭弹窗"
+                  aria-label={t('关闭弹窗', 'Close dialog')}
                   onClick={onCancel}
                   className="p-1.5 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-control)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
                 >
@@ -122,7 +124,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
                     onChange={(e) => setChecked(e.target.checked)}
                     className="w-4 h-4 rounded accent-[var(--danger)] cursor-pointer"
                   />
-                  <span className="text-[12.5px] text-[var(--text-secondary)]">{options.checkboxLabel}</span>
+                  <span className="text-[12.5px] text-[var(--text-secondary)]">
+                    {options.checkboxLabel}
+                  </span>
                 </label>
               )}
             </div>
@@ -133,7 +137,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
                 onClick={onCancel}
                 className="h-9 px-4 rounded-full bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[12.5px] font-medium text-[var(--text-primary)] transition-colors active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
               >
-                {options.cancelLabel || '取消'}
+                {options.cancelLabel || t('取消', 'Cancel')}
               </button>
               <button
                 ref={confirmBtnRef}
@@ -145,7 +149,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
                     : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)]'
                 }`}
               >
-                <span>{options.confirmLabel || '确认'}</span>
+                <span>{options.confirmLabel || t('确认', 'Confirm')}</span>
                 <kbd className="text-[10px] px-1.5 py-0.5 rounded-full font-mono-tabular bg-black/15 text-white/90">
                   ⌘↵
                 </kbd>

@@ -12,7 +12,10 @@ import {
   DownloadTask,
   OutputContainer,
   ProxyMode,
+  QualityPreset,
+  TaskStatus,
   ThemeMode,
+  WatcherStatus,
   WatchlistItem,
   WindowBounds,
 } from './types';
@@ -99,6 +102,20 @@ export function generateBridgeToken(): string {
   return randomBytes(16).toString('hex');
 }
 
+const WINDOWS_RESERVED_BASENAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const VALID_TASK_STATUSES = new Set<TaskStatus>([
+  'queued',
+  'downloading',
+  'recording',
+  'finalizing',
+  'paused',
+  'completed',
+  'failed',
+  'canceled',
+]);
+const VALID_WATCHER_PRESETS = new Set<QualityPreset>(['best', '1080p', '720p', 'audio']);
+const VALID_WATCHER_STATUSES = new Set<WatcherStatus>(['idle', 'checking', 'live', 'recording', 'paused', 'error']);
+
 export function assertSafeFilenameTemplate(rawTemplate: string): string {
   const tpl = rawTemplate.trim();
   if (!tpl) {
@@ -107,17 +124,28 @@ export function assertSafeFilenameTemplate(rawTemplate: string): string {
   if (/[\x00-\x1f\x7f]/.test(tpl)) {
     throw new Error('文件命名模板包含非法控制字符或空字节。');
   }
+  if (tpl.startsWith('-')) {
+    throw new Error('文件命名模板不允许以连字符 (-) 开头。');
+  }
   if (tpl.includes('..')) {
     throw new Error('文件命名模板不允许包含路径穿越片段 (..)。');
   }
   if (tpl.startsWith('/') || tpl.startsWith('\\') || tpl.startsWith('~') || path.isAbsolute(tpl)) {
     throw new Error('文件命名模板不允许使用绝对路径或主目录前缀。');
   }
-  if (tpl.includes('\\')) {
-    throw new Error('文件命名模板不允许包含反斜杠 (\\)。');
+  if (tpl.includes('/') || tpl.includes('\\')) {
+    throw new Error('文件命名模板不允许包含目录分隔符 (/ 或 \\)。');
   }
   if (/^[a-zA-Z]:/.test(tpl)) {
     throw new Error('文件命名模板不允许包含盘符路径。');
+  }
+  const literalOnly = tpl.replace(/%\([^)]+\)[a-zA-Z0-9._-]*/g, '');
+  if (/[<>:"|?*]/.test(literalOnly)) {
+    throw new Error('文件命名模板包含文件系统不支持的非法字符 (< > : " | ? *)。');
+  }
+  const baseNoExt = literalOnly.replace(/\.[^.]*$/, '').trim();
+  if (baseNoExt && WINDOWS_RESERVED_BASENAMES.test(baseNoExt)) {
+    throw new Error('文件命名模板不允许使用 Windows 保留设备名。');
   }
   return tpl;
 }
@@ -171,13 +199,85 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
 }
 
-function atomicWriteJsonSync(filePath: string, data: unknown): void {
+function isRetryableRenameError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException)?.code;
+  return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES';
+}
+
+function sleepSyncMs(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // fallback brief spin
+    }
+  }
+}
+
+function renameWithRetrySync(tmpPath: string, filePath: string): void {
+  const maxAttempts = process.platform === 'win32' ? 6 : 2;
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      fs.renameSync(tmpPath, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isRetryableRenameError(err)) {
+        sleepSyncMs(25 * attempt);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
+async function renameWithRetryAsync(tmpPath: string, filePath: string): Promise<void> {
+  const maxAttempts = process.platform === 'win32' ? 6 : 2;
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await fs.promises.rename(tmpPath, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isRetryableRenameError(err)) {
+        await new Promise((r) => setTimeout(r, 35 * attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
+function atomicWriteJsonSync(filePath: string, data: unknown, options?: { mode?: number }): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
+  const writeOpts: fs.WriteFileOptions =
+    options?.mode !== undefined
+      ? { encoding: 'utf8', mode: options.mode }
+      : { encoding: 'utf8' };
   try {
-    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tmpPath, filePath);
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), writeOpts);
+    if (options?.mode !== undefined) {
+      try {
+        fs.chmodSync(tmpPath, options.mode);
+      } catch {
+        // ignore chmod errors on filesystems without POSIX modes
+      }
+    }
+    renameWithRetrySync(tmpPath, filePath);
+    if (options?.mode !== undefined) {
+      try {
+        fs.chmodSync(filePath, options.mode);
+      } catch {
+        // ignore chmod error
+      }
+    }
   } catch (err) {
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
@@ -189,13 +289,27 @@ function atomicWriteJsonSync(filePath: string, data: unknown): void {
   }
 }
 
-async function atomicWriteJsonAsync(filePath: string, data: unknown): Promise<void> {
+async function atomicWriteJsonAsync(
+  filePath: string,
+  data: unknown,
+  isStillLatest?: () => boolean
+): Promise<void> {
+  if (isStillLatest && !isStillLatest()) {
+    return;
+  }
   const dir = path.dirname(filePath);
-  await fs.promises.mkdir(dir, { recursive: true });
   const tmpPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
   try {
+    await fs.promises.mkdir(dir, { recursive: true });
+    if (isStillLatest && !isStillLatest()) {
+      return;
+    }
     await fs.promises.writeFile(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-    await fs.promises.rename(tmpPath, filePath);
+    if (isStillLatest && !isStillLatest()) {
+      await fs.promises.unlink(tmpPath).catch(() => {});
+      return;
+    }
+    await renameWithRetryAsync(tmpPath, filePath);
   } catch (err) {
     try {
       await fs.promises.unlink(tmpPath);
@@ -234,6 +348,12 @@ function readJsonSafe<T>(filePath: string, validate: (val: unknown) => val is T,
 }
 
 function clampInt(val: unknown, fallback: number, min: number, max: number): number {
+  if (typeof val === 'boolean' || val === null || val === undefined) return fallback;
+  if (typeof val === 'string') {
+    if (val.trim() === '') return fallback;
+  } else if (typeof val !== 'number') {
+    return fallback;
+  }
   const num = Number(val);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(max, Math.max(min, Math.round(num)));
@@ -274,7 +394,9 @@ export class AppStore {
   private watchersPersistTimer: NodeJS.Timeout | null = null;
   private tasksDirty = false;
   private watchersDirty = false;
+  private windowBoundsDirty = false;
   private writeChains = new Map<string, Promise<void>>();
+  private writeGenerations = new Map<string, number>();
 
   constructor(customDataDir?: string) {
     this.dataDir = customDataDir || getDataDir();
@@ -291,12 +413,7 @@ export class AppStore {
     this.settings = this.mergeSettings(DEFAULT_SETTINGS, loadedSettings, false);
     if (!this.settings.bridgeToken) {
       this.settings.bridgeToken = generateBridgeToken();
-      atomicWriteJsonSync(this.settingsPath, this.settings);
-      try {
-        fs.chmodSync(this.settingsPath, 0o600);
-      } catch {
-        // ignore chmod error
-      }
+      atomicWriteJsonSync(this.settingsPath, this.settings, { mode: 0o600 });
     }
 
     const loadedTasks = readJsonSafe<DownloadTask[]>(
@@ -306,22 +423,77 @@ export class AppStore {
     );
     const activeStates = new Set(['queued', 'downloading', 'recording', 'finalizing']);
     let tasksMutated = false;
+    const now = Date.now();
     this.tasks = normalizeTaskList(
       loadedTasks
         .filter((item): item is DownloadTask => isPlainObject(item) && typeof item.id === 'string' && typeof item.url === 'string')
-        .map((task) => {
-          if (activeStates.has(task.status)) {
+        .map((rawTask) => {
+          const safeStatus: TaskStatus =
+            typeof rawTask.status === 'string' && VALID_TASK_STATUSES.has(rawTask.status as TaskStatus)
+              ? (rawTask.status as TaskStatus)
+              : 'failed';
+          const sanitized: DownloadTask = {
+            ...rawTask,
+            title:
+              typeof rawTask.title === 'string' && rawTask.title.trim()
+                ? rawTask.title
+                : '未命名视频',
+            uploader: typeof rawTask.uploader === 'string' ? rawTask.uploader : '未知作者',
+            formatId:
+              typeof rawTask.formatId === 'string' && rawTask.formatId.trim()
+                ? rawTask.formatId
+                : 'best',
+            formatLabel:
+              typeof rawTask.formatLabel === 'string' && rawTask.formatLabel.trim()
+                ? rawTask.formatLabel
+                : '默认画质',
+            outputDir:
+              typeof rawTask.outputDir === 'string' && rawTask.outputDir.trim()
+                ? rawTask.outputDir
+                : this.settings.downloadDir,
+            isLive: Boolean(rawTask.isLive),
+            liveFromStart: Boolean(rawTask.liveFromStart),
+            audioOnly: Boolean(rawTask.audioOnly),
+            status: safeStatus,
+            progress:
+              typeof rawTask.progress === 'number' && Number.isFinite(rawTask.progress)
+                ? Math.min(100, Math.max(0, rawTask.progress))
+                : 0,
+            logs: Array.isArray(rawTask.logs)
+              ? rawTask.logs.filter((l): l is string => typeof l === 'string').slice(-MAX_TASK_LOGS)
+              : [],
+            createdAt:
+              typeof rawTask.createdAt === 'number' && Number.isFinite(rawTask.createdAt)
+                ? rawTask.createdAt
+                : now,
+            updatedAt:
+              typeof rawTask.updatedAt === 'number' && Number.isFinite(rawTask.updatedAt)
+                ? rawTask.updatedAt
+                : now,
+          };
+
+          if (activeStates.has(sanitized.status)) {
             tasksMutated = true;
+            if (sanitized.isLive) {
+              return {
+                ...sanitized,
+                status: 'failed' as const,
+                speed: undefined,
+                eta: undefined,
+                error: '上次应用退出时直播录制已中断，可点击重试重新录制',
+                updatedAt: now,
+              };
+            }
             return {
-              ...task,
-              status: 'canceled' as const,
+              ...sanitized,
+              status: 'paused' as const,
               speed: undefined,
               eta: undefined,
-              error: '上次应用退出时任务已中断，可点击重试继续下载',
-              updatedAt: Date.now(),
+              error: '上次应用退出时下载已中断，已保留断点缓存，可点击继续下载',
+              updatedAt: now,
             };
           }
-          return task;
+          return sanitized;
         })
     );
 
@@ -337,17 +509,64 @@ export class AppStore {
     let watchersMutated = false;
     this.watchers = loadedWatchers
       .filter((w): w is WatchlistItem => isPlainObject(w) && typeof w.id === 'string' && typeof w.targetUrl === 'string')
-      .map((w) => {
-        if (w.status === 'checking' || w.status === 'recording' || w.status === 'live' || w.activeTaskId) {
+      .map((raw) => {
+        const enabled = raw.enabled !== undefined ? Boolean(raw.enabled) : true;
+        const rawHandle =
+          typeof raw.handle === 'string' && raw.handle.trim() ? raw.handle.trim() : '@creator';
+        const normalizedHandle = rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`;
+        const displayName =
+          typeof raw.displayName === 'string' && raw.displayName.trim()
+            ? raw.displayName.trim()
+            : normalizedHandle.replace(/^@+/, '') || 'Creator';
+        const qualityPreset: QualityPreset =
+          typeof raw.qualityPreset === 'string' && VALID_WATCHER_PRESETS.has(raw.qualityPreset as QualityPreset)
+            ? (raw.qualityPreset as QualityPreset)
+            : 'best';
+        const safeStatus: WatcherStatus =
+          typeof raw.status === 'string' && VALID_WATCHER_STATUSES.has(raw.status as WatcherStatus)
+            ? (raw.status as WatcherStatus)
+            : enabled
+              ? 'idle'
+              : 'paused';
+
+        const sanitized: WatchlistItem = {
+          ...raw,
+          input: typeof raw.input === 'string' && raw.input.trim() ? raw.input : raw.targetUrl,
+          handle: normalizedHandle,
+          displayName,
+          enabled,
+          intervalMinutes: clampInt(raw.intervalMinutes, 5, 3, 60),
+          qualityPreset,
+          liveFromStart: raw.liveFromStart !== undefined ? Boolean(raw.liveFromStart) : true,
+          subfolderByUploader:
+            raw.subfolderByUploader !== undefined ? Boolean(raw.subfolderByUploader) : true,
+          status: safeStatus,
+          recordedCount: clampInt(raw.recordedCount, 0, 0, 1000000),
+          createdAt:
+            typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+              ? raw.createdAt
+              : now,
+          updatedAt:
+            typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+              ? raw.updatedAt
+              : now,
+        };
+
+        if (
+          sanitized.status === 'checking' ||
+          sanitized.status === 'recording' ||
+          sanitized.status === 'live' ||
+          sanitized.activeTaskId
+        ) {
           watchersMutated = true;
           return {
-            ...w,
-            status: w.enabled ? ('idle' as const) : ('paused' as const),
+            ...sanitized,
+            status: sanitized.enabled ? ('idle' as const) : ('paused' as const),
             activeTaskId: undefined,
-            updatedAt: Date.now(),
+            updatedAt: now,
           };
         }
-        return w;
+        return sanitized;
       });
     if (watchersMutated) {
       atomicWriteJsonSync(this.watchlistPath, this.watchers);
@@ -533,40 +752,48 @@ export class AppStore {
     if (!isPlainObject(partial)) {
       throw new Error('无效的设置参数。');
     }
-    this.settings = this.mergeSettings(this.settings, partial as Record<string, unknown>, true);
-    if (!this.settings.bridgeToken) {
-      this.settings.bridgeToken = generateBridgeToken();
+    const nextSettings = this.mergeSettings(this.settings, partial as Record<string, unknown>, true);
+    if (!nextSettings.bridgeToken) {
+      nextSettings.bridgeToken = generateBridgeToken();
     }
-    atomicWriteJsonSync(this.settingsPath, this.settings);
-    try {
-      fs.chmodSync(this.settingsPath, 0o600);
-    } catch {
-      // ignore chmod error
-    }
+    atomicWriteJsonSync(this.settingsPath, nextSettings, { mode: 0o600 });
+    this.settings = nextSettings;
     return { ...this.settings };
   }
 
   regenerateBridgeToken(): string {
     const nextToken = generateBridgeToken();
-    this.settings = {
+    const nextSettings: AppSettings = {
       ...this.settings,
       bridgeToken: nextToken,
     };
-    atomicWriteJsonSync(this.settingsPath, this.settings);
-    try {
-      fs.chmodSync(this.settingsPath, 0o600);
-    } catch {
-      // ignore chmod error
-    }
+    atomicWriteJsonSync(this.settingsPath, nextSettings, { mode: 0o600 });
+    this.settings = nextSettings;
     logger.info('store', 'Regenerated local bridge pairing token');
     return nextToken;
   }
 
+  private nextWriteGen(filePath: string): number {
+    const next = (this.writeGenerations.get(filePath) || 0) + 1;
+    this.writeGenerations.set(filePath, next);
+    return next;
+  }
+
   private enqueueAsyncWrite(filePath: string, getSnapshot: () => unknown): void {
+    const expectedGen = this.nextWriteGen(filePath);
     const prev = this.writeChains.get(filePath) || Promise.resolve();
     const next = prev
       .catch(() => {})
-      .then(() => atomicWriteJsonAsync(filePath, getSnapshot()));
+      .then(() => {
+        if (this.writeGenerations.get(filePath) !== expectedGen) {
+          return;
+        }
+        return atomicWriteJsonAsync(
+          filePath,
+          getSnapshot(),
+          () => this.writeGenerations.get(filePath) === expectedGen
+        );
+      });
     this.writeChains.set(filePath, next);
   }
 
@@ -636,7 +863,11 @@ export class AppStore {
       height: clampInt(bounds.height, 760, 620, 2560),
       isMaximized: Boolean(bounds.isMaximized),
     };
-    this.enqueueAsyncWrite(this.windowBoundsPath, () => this.windowBounds);
+    this.windowBoundsDirty = true;
+    this.enqueueAsyncWrite(this.windowBoundsPath, () => {
+      this.windowBoundsDirty = false;
+      return this.windowBounds;
+    });
   }
 
   flushSync(): void {
@@ -649,16 +880,27 @@ export class AppStore {
       this.watchersPersistTimer = null;
     }
     try {
+      this.nextWriteGen(this.tasksPath);
       atomicWriteJsonSync(this.tasksPath, this.tasks);
       this.tasksDirty = false;
     } catch {
       // logged inside atomicWriteJsonSync
     }
     try {
+      this.nextWriteGen(this.watchlistPath);
       atomicWriteJsonSync(this.watchlistPath, this.watchers);
       this.watchersDirty = false;
     } catch {
       // logged inside atomicWriteJsonSync
+    }
+    if (this.windowBounds !== null && this.windowBoundsDirty) {
+      try {
+        this.nextWriteGen(this.windowBoundsPath);
+        atomicWriteJsonSync(this.windowBoundsPath, this.windowBounds);
+        this.windowBoundsDirty = false;
+      } catch {
+        // logged inside atomicWriteJsonSync
+      }
     }
   }
 }

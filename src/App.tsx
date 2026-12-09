@@ -65,7 +65,22 @@ export function App() {
       : false
   );
 
-  const themeMode: ThemeMode = settings?.themeMode || 'light';
+  const language: AppLanguage = settings?.language || 'zh-CN';
+  const isEn = language === 'en';
+  const languageRef = useRef<AppLanguage>(language);
+
+  useEffect(() => {
+    languageRef.current = language;
+    document.documentElement.lang = language;
+  }, [language]);
+
+  const tr = useCallback(
+    (zh: string, en: string) => (languageRef.current === 'en' ? en : zh),
+    []
+  );
+
+  // Default to 'system' while settings are still loading so main.ts's nativeTheme prevents light flash
+  const themeMode: ThemeMode = settings?.themeMode || 'system';
   const resolvedTheme: 'light' | 'dark' =
     themeMode === 'system' ? (systemPrefersDark ? 'dark' : 'light') : themeMode;
 
@@ -106,6 +121,7 @@ export function App() {
   const [captureRequest, setCaptureRequest] = useState<CaptureExternalRequest | null>(null);
   const captureRequestSeqRef = useRef(0);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const focusSingleUrlRef = useRef<(() => void) | null>(null);
   const queueSearchInputRef = useRef<HTMLInputElement | null>(null);
   const capturePrimaryActionRef = useRef<(() => void) | null>(null);
 
@@ -118,21 +134,18 @@ export function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const pushToast = useCallback(
-    (toast: Omit<ToastItem, 'id'>) => {
-      toastSeqRef.current += 1;
-      const id = `toast-${toastSeqRef.current}`;
-      const duration = toast.tone === 'error' ? 5200 : toast.actionLabel ? 4600 : 3200;
+  const pushToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
+    toastSeqRef.current += 1;
+    const id = `toast-${toastSeqRef.current}`;
+    const duration = toast.tone === 'error' ? 5200 : toast.actionLabel ? 4600 : 3200;
 
-      setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
-      const timer = window.setTimeout(() => {
-        toastTimersRef.current.delete(id);
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, duration);
-      toastTimersRef.current.set(id, timer);
-    },
-    []
-  );
+    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+    const timer = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, duration);
+    toastTimersRef.current.set(id, timer);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -165,14 +178,11 @@ export function App() {
     });
   }, []);
 
-  const dispatchCaptureRequest = useCallback(
-    (req: Omit<CaptureExternalRequest, 'id'>) => {
-      captureRequestSeqRef.current += 1;
-      setActiveTab('capture');
-      setCaptureRequest({ ...req, id: captureRequestSeqRef.current });
-    },
-    []
-  );
+  const dispatchCaptureRequest = useCallback((req: Omit<CaptureExternalRequest, 'id'>) => {
+    captureRequestSeqRef.current += 1;
+    setActiveTab('capture');
+    setCaptureRequest({ ...req, id: captureRequestSeqRef.current });
+  }, []);
 
   const refreshDiskSpace = useCallback(async (dirPath?: string) => {
     try {
@@ -202,17 +212,21 @@ export function App() {
       }
       void refreshDiskSpace(settingsData.downloadDir);
     } catch (err: unknown) {
-      const msg = cleanIpcError(err);
+      const msg = cleanIpcError(err, languageRef.current);
       setInitError(msg);
-      pushToast({ tone: 'error', title: '工作台初始化失败', description: msg });
+      pushToast({
+        tone: 'error',
+        title: tr('工作台初始化失败', 'Workbench initialization failed'),
+        description: msg,
+      });
     }
-  }, [pushToast, refreshDiskSpace]);
+  }, [pushToast, refreshDiskSpace, tr]);
 
   useEffect(() => {
     void loadInitial();
   }, [loadInitial]);
 
-  // Subscribe to all IPC push channels
+  // Subscribe to all IPC push channels and notify main process once ready
   useEffect(() => {
     const unsubTasks = window.xcast.onTasksUpdated((updated) => {
       setTasks(updated);
@@ -251,6 +265,10 @@ export function App() {
       setWatchers(updated);
     });
 
+    const unsubSettings = window.xcast.onSettingsUpdated?.((updated) => {
+      setSettings(updated);
+    });
+
     const unsubClipboard = window.xcast.onClipboardUrl((event) => {
       if (!event?.url) return;
       if (event.url === lastDismissedClipboardUrlRef.current) return;
@@ -266,7 +284,9 @@ export function App() {
       });
       pushToast({
         tone: 'info',
-        title: event.auto ? '收到 xcast:// 极速捕获链接' : '收到 xcast:// 外部链接',
+        title: event.auto
+          ? tr('收到 xcast:// 极速捕获链接', 'Received xcast:// instant capture link')
+          : tr('收到 xcast:// 外部链接', 'Received external xcast:// link'),
         description: event.url,
       });
     });
@@ -278,23 +298,45 @@ export function App() {
       }
     });
 
+    const dispatchClipboardPayload = (rawText: string) => {
+      const extracted = extractUrlsFromText(rawText || '');
+      if (extracted.valid.length >= 2) {
+        dispatchCaptureRequest({ mode: 'batch', urls: extracted.valid });
+        pushToast({
+          tone: 'info',
+          title: tr(
+            `已粘贴 ${extracted.valid.length} 条链接`,
+            `Pasted ${extracted.valid.length} links`
+          ),
+          description: tr('已切换至批量导入模式', 'Switched to Batch Import mode'),
+        });
+      } else if (extracted.valid.length === 1) {
+        dispatchCaptureRequest({ mode: 'single', url: extracted.valid[0] });
+      } else {
+        pushToast({
+          tone: 'info',
+          title: tr('剪贴板中未检测到有效链接', 'No valid URL found in clipboard'),
+        });
+      }
+    };
+
     const unsubTray = window.xcast.onTrayAction((event) => {
       if (event.type === 'navigate' && event.tab) {
         setActiveTab(event.tab);
       } else if (event.type === 'paste-and-parse') {
-        if (event.url) {
-          dispatchCaptureRequest({ mode: 'single', url: event.url });
+        if (event.url && event.url.trim()) {
+          dispatchClipboardPayload(event.url);
         } else {
-          void window.xcast.readClipboard().then((text) => {
-            const extracted = extractUrlsFromText(text || '');
-            if (extracted.valid.length >= 2) {
-              dispatchCaptureRequest({ mode: 'batch', urls: extracted.valid });
-            } else if (extracted.valid.length === 1) {
-              dispatchCaptureRequest({ mode: 'single', url: extracted.valid[0] });
-            } else {
-              pushToast({ tone: 'info', title: '剪贴板中未检测到有效链接' });
-            }
-          });
+          void window.xcast
+            .readClipboard()
+            .then((text) => dispatchClipboardPayload(text || ''))
+            .catch((err: unknown) => {
+              pushToast({
+                tone: 'error',
+                title: tr('读取剪贴板失败', 'Failed to read clipboard'),
+                description: cleanIpcError(err, languageRef.current),
+              });
+            });
         }
       }
     });
@@ -315,16 +357,19 @@ export function App() {
       pushToast({
         tone: event.cookieFilePath ? 'success' : 'info',
         title: event.cookieFilePath
-          ? '已从浏览器扩展接收链接与站点 Cookie'
-          : '已从浏览器扩展接收链接',
+          ? tr('已从浏览器扩展接收链接与站点 Cookie', 'Received URL and site cookies from extension')
+          : tr('已从浏览器扩展接收链接', 'Received URL from browser extension'),
         description: event.pageTitle || event.url,
       });
     });
+
+    void window.xcast.notifyRendererReady?.().catch(() => {});
 
     return () => {
       unsubTasks();
       unsubProgress();
       unsubWatchers();
+      unsubSettings?.();
       unsubClipboard();
       unsubDeepLink();
       unsubUpgrade();
@@ -332,7 +377,7 @@ export function App() {
       unsubAppUpdate();
       unsubExtensionCapture();
     };
-  }, [dispatchCaptureRequest, pushToast]);
+  }, [dispatchCaptureRequest, pushToast, tr]);
 
   // Periodically refresh disk space when downloadDir changes or during background activity
   useEffect(() => {
@@ -388,17 +433,27 @@ export function App() {
           const combined = texts.join('\n');
           const extracted = extractUrlsFromText(combined);
           if (extracted.valid.length === 0) {
-            pushToast({ tone: 'warning', title: '拖入的文本文件中未检测到有效链接' });
+            pushToast({
+              tone: 'warning',
+              title: tr('拖入的文本文件中未检测到有效链接', 'No valid URLs found in dropped text file'),
+            });
             return;
           }
           dispatchCaptureRequest({ mode: 'batch', urls: extracted.valid });
           pushToast({
             tone: 'success',
-            title: `已导入 ${extracted.valid.length} 条链接`,
-            description: '已自动切换至批量导入模式',
+            title: tr(
+              `已导入 ${extracted.valid.length} 条链接`,
+              `Imported ${extracted.valid.length} links`
+            ),
+            description: tr('已自动切换至批量导入模式', 'Switched to Batch Import mode'),
           });
         } catch (err: unknown) {
-          pushToast({ tone: 'error', title: '读取拖入文件失败', description: cleanIpcError(err) });
+          pushToast({
+            tone: 'error',
+            title: tr('读取拖入文件失败', 'Failed to read dropped file'),
+            description: cleanIpcError(err, languageRef.current),
+          });
         }
         return;
       }
@@ -409,7 +464,10 @@ export function App() {
       const extracted = extractUrlsFromText(raw);
 
       if (extracted.valid.length === 0) {
-        pushToast({ tone: 'warning', title: '未识别到有效的 http/https 链接' });
+        pushToast({
+          tone: 'warning',
+          title: tr('未识别到有效的 http/https 链接', 'No valid http/https URL detected'),
+        });
         return;
       }
 
@@ -419,8 +477,11 @@ export function App() {
         dispatchCaptureRequest({ mode: 'batch', urls: extracted.valid });
         pushToast({
           tone: 'info',
-          title: `检测到 ${extracted.valid.length} 条拖入链接`,
-          description: '已切换至批量导入模式',
+          title: tr(
+            `检测到 ${extracted.valid.length} 条拖入链接`,
+            `Detected ${extracted.valid.length} dropped links`
+          ),
+          description: tr('已切换至批量导入模式', 'Switched to Batch Import mode'),
         });
       }
     };
@@ -436,7 +497,7 @@ export function App() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [dispatchCaptureRequest, pushToast]);
+  }, [dispatchCaptureRequest, pushToast, tr]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -472,8 +533,12 @@ export function App() {
         e.preventDefault();
         setActiveTab('capture');
         window.requestAnimationFrame(() => {
-          urlInputRef.current?.focus();
-          urlInputRef.current?.select();
+          if (focusSingleUrlRef.current) {
+            focusSingleUrlRef.current();
+          } else {
+            urlInputRef.current?.focus();
+            urlInputRef.current?.select();
+          }
         });
       } else if (key === 'f') {
         e.preventDefault();
@@ -497,20 +562,27 @@ export function App() {
               dispatchCaptureRequest({ mode: 'batch', urls: extracted.valid });
               pushToast({
                 tone: 'info',
-                title: `已粘贴 ${extracted.valid.length} 条链接`,
-                description: '已切换至批量导入模式',
+                title: tr(
+                  `已粘贴 ${extracted.valid.length} 条链接`,
+                  `Pasted ${extracted.valid.length} links`
+                ),
+                description: tr('已切换至批量导入模式', 'Switched to Batch Import mode'),
               });
             } else if (extracted.valid.length === 1) {
               dispatchCaptureRequest({ mode: 'single', url: extracted.valid[0] });
             } else {
               pushToast({
                 tone: 'info',
-                title: '剪贴板中未找到有效链接',
+                title: tr('剪贴板中未找到有效链接', 'No valid URL found in clipboard'),
               });
             }
           })
           .catch((err: unknown) => {
-            pushToast({ tone: 'error', title: '读取剪贴板失败', description: cleanIpcError(err) });
+            pushToast({
+              tone: 'error',
+              title: tr('读取剪贴板失败', 'Failed to read clipboard'),
+              description: cleanIpcError(err, languageRef.current),
+            });
           });
       }
     };
@@ -525,6 +597,7 @@ export function App() {
     pendingConfirm,
     pushToast,
     showOnboarding,
+    tr,
   ]);
 
   const handleSaveSettings = async (partial: Partial<AppSettings>): Promise<AppSettings> => {
@@ -570,14 +643,24 @@ export function App() {
 
   const handleToggleTheme = () => {
     const nextTheme: ThemeMode = resolvedTheme === 'dark' ? 'light' : 'dark';
-    void handleSaveSettings({ themeMode: nextTheme });
+    void handleSaveSettings({ themeMode: nextTheme }).catch((err: unknown) => {
+      pushToast({
+        tone: 'error',
+        title: tr('切换外观失败', 'Failed to switch theme'),
+        description: cleanIpcError(err, languageRef.current),
+      });
+    });
   };
 
-  const language: AppLanguage = settings?.language || 'zh-CN';
-  const isEn = language === 'en';
   const handleToggleLanguage = () => {
     const nextLang: AppLanguage = language === 'en' ? 'zh-CN' : 'en';
-    void handleSaveSettings({ language: nextLang });
+    void handleSaveSettings({ language: nextLang }).catch((err: unknown) => {
+      pushToast({
+        tone: 'error',
+        title: tr('切换语言失败', 'Failed to switch language'),
+        description: cleanIpcError(err, languageRef.current),
+      });
+    });
   };
 
   return (
@@ -613,7 +696,7 @@ export function App() {
                   <div className="pointer-events-auto mac-glass border-[var(--accent-border)] rounded-full px-4 py-2 flex items-center gap-2.5">
                     <ClipboardText size={15} className="text-[var(--accent)] shrink-0" />
                     <span className="px-2.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-semibold shrink-0">
-                      {clipboardBanner.platform || detectPlatformTag(clipboardBanner.url)}
+                      {detectPlatformTag(clipboardBanner.url, language)}
                     </span>
                     <span
                       title={clipboardBanner.url}
@@ -657,7 +740,9 @@ export function App() {
                     <div className="text-[14px] font-semibold text-[var(--text-primary)]">
                       {isEn ? 'Workbench initialization failed' : '工作台初始化异常'}
                     </div>
-                    <div className="text-[12.5px] text-[var(--text-muted)] max-w-md select-text">{initError}</div>
+                    <div className="text-[12.5px] text-[var(--text-muted)] max-w-md select-text">
+                      {initError}
+                    </div>
                     <button
                       type="button"
                       onClick={() => void loadInitial()}
@@ -673,144 +758,145 @@ export function App() {
                 )}
               </div>
             ) : (
-            <>
-              {/* Keep CaptureView mounted via CSS hidden so tab switching preserves URL & parsed results */}
-              <div className={activeTab === 'capture' ? 'h-full' : 'hidden'}>
-                <CaptureView
-                  settings={settings}
-                  env={env}
-                  tasks={tasks}
-                  urlInputRef={urlInputRef}
-                  externalRequest={captureRequest}
-                  primaryActionRef={capturePrimaryActionRef}
-                  onSaveSettings={handleSaveSettings}
-                  onStartDownload={handleStartDownload}
-                  onOpenQueue={() => setActiveTab('queue')}
-                  onOpenSettings={() => setActiveTab('settings')}
-                  onToast={pushToast}
-                />
-              </div>
+              <>
+                {/* Keep CaptureView mounted via CSS hidden so tab switching preserves URL & parsed results */}
+                <div className={activeTab === 'capture' ? 'h-full' : 'hidden'}>
+                  <CaptureView
+                    settings={settings}
+                    env={env}
+                    tasks={tasks}
+                    urlInputRef={urlInputRef}
+                    focusSingleUrlRef={focusSingleUrlRef}
+                    externalRequest={captureRequest}
+                    primaryActionRef={capturePrimaryActionRef}
+                    onSaveSettings={handleSaveSettings}
+                    onStartDownload={handleStartDownload}
+                    onOpenQueue={() => setActiveTab('queue')}
+                    onOpenSettings={() => setActiveTab('settings')}
+                    onToast={pushToast}
+                  />
+                </div>
 
-              {activeTab === 'queue' && (
-                <QueueView
-                  tasks={tasks}
-                  searchInputRef={queueSearchInputRef}
-                  onStopAndSave={(id) => window.xcast.stopAndSave(id)}
-                  onPause={(id) => window.xcast.pauseTask(id)}
-                  onResume={(id) => window.xcast.resumeTask(id)}
-                  onPauseAll={() => window.xcast.pauseAll()}
-                  onResumeAll={() => window.xcast.resumeAll()}
-                  onCancel={(id) => window.xcast.cancelTask(id)}
-                  onRetry={(id) => window.xcast.retryTask(id)}
-                  onRetryAllInterrupted={() => window.xcast.retryAllInterrupted()}
-                  onDelete={(id, moveToTrash) => window.xcast.deleteTask(id, moveToTrash)}
-                  onClearFinished={() => window.xcast.clearFinished()}
-                  onGoCapture={() => setActiveTab('capture')}
-                  onGoSettings={() => setActiveTab('settings')}
-                  onConfirm={requestConfirm}
-                  onToast={pushToast}
-                />
-              )}
+                {activeTab === 'queue' && (
+                  <QueueView
+                    tasks={tasks}
+                    searchInputRef={queueSearchInputRef}
+                    onStopAndSave={(id) => window.xcast.stopAndSave(id)}
+                    onPause={(id) => window.xcast.pauseTask(id)}
+                    onResume={(id) => window.xcast.resumeTask(id)}
+                    onPauseAll={() => window.xcast.pauseAll()}
+                    onResumeAll={() => window.xcast.resumeAll()}
+                    onCancel={(id) => window.xcast.cancelTask(id)}
+                    onRetry={(id) => window.xcast.retryTask(id)}
+                    onRetryAllInterrupted={() => window.xcast.retryAllInterrupted()}
+                    onDelete={(id, moveToTrash) => window.xcast.deleteTask(id, moveToTrash)}
+                    onClearFinished={() => window.xcast.clearFinished()}
+                    onGoCapture={() => setActiveTab('capture')}
+                    onGoSettings={() => setActiveTab('settings')}
+                    onConfirm={requestConfirm}
+                    onToast={pushToast}
+                  />
+                )}
 
-              {activeTab === 'watchlist' && (
-                <WatchlistView
-                  watchers={watchers}
-                  settings={settings}
-                  onSaveSettings={handleSaveSettings}
-                  onAddWatcher={(payload: AddWatcherPayload) => window.xcast.addWatcher(payload)}
-                  onUpdateWatcher={(payload: UpdateWatcherPayload) =>
-                    window.xcast.updateWatcher(payload)
-                  }
-                  onRemoveWatcher={(id) => window.xcast.removeWatcher(id)}
-                  onCheckWatcherNow={(id) => window.xcast.checkWatcherNow(id)}
-                  onCheckAllWatchers={() => window.xcast.checkAllWatchers()}
-                  onOpenQueue={() => setActiveTab('queue')}
-                  onConfirm={requestConfirm}
-                  onToast={pushToast}
-                />
-              )}
+                {activeTab === 'watchlist' && (
+                  <WatchlistView
+                    watchers={watchers}
+                    settings={settings}
+                    onSaveSettings={handleSaveSettings}
+                    onAddWatcher={(payload: AddWatcherPayload) => window.xcast.addWatcher(payload)}
+                    onUpdateWatcher={(payload: UpdateWatcherPayload) =>
+                      window.xcast.updateWatcher(payload)
+                    }
+                    onRemoveWatcher={(id) => window.xcast.removeWatcher(id)}
+                    onCheckWatcherNow={(id) => window.xcast.checkWatcherNow(id)}
+                    onCheckAllWatchers={() => window.xcast.checkAllWatchers()}
+                    onOpenQueue={() => setActiveTab('queue')}
+                    onConfirm={requestConfirm}
+                    onToast={pushToast}
+                  />
+                )}
 
-              {activeTab === 'settings' && (
-                <SettingsView
-                  settings={settings}
-                  env={env}
-                  ytdlpUpgradeEvent={ytdlpUpgradeEvent}
-                  appUpdateState={appUpdateState}
-                  onAppUpdateStateChange={setAppUpdateState}
-                  onSaveSettings={handleSaveSettings}
-                  onRegenerateBridgeToken={handleRegenerateBridgeToken}
-                  onRefreshEnv={handleRefreshEnv}
-                  onOpenLegalModal={() => setLegalModalOpen(true)}
-                  onReopenOnboarding={() => setManualOnboardingOpen(true)}
-                  onToast={pushToast}
-                />
-              )}
-            </>
+                {activeTab === 'settings' && (
+                  <SettingsView
+                    settings={settings}
+                    env={env}
+                    ytdlpUpgradeEvent={ytdlpUpgradeEvent}
+                    appUpdateState={appUpdateState}
+                    onAppUpdateStateChange={setAppUpdateState}
+                    onSaveSettings={handleSaveSettings}
+                    onRegenerateBridgeToken={handleRegenerateBridgeToken}
+                    onRefreshEnv={handleRefreshEnv}
+                    onOpenLegalModal={() => setLegalModalOpen(true)}
+                    onReopenOnboarding={() => setManualOnboardingOpen(true)}
+                    onToast={pushToast}
+                  />
+                )}
+              </>
+            )}
+          </main>
+
+          {/* Full-window drag & drop overlay */}
+          <AnimatePresence>
+            {isDraggingOverlay && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.12 }}
+                className="fixed inset-0 z-50 bg-[var(--bg-overlay)] backdrop-blur-xl p-6 flex items-center justify-center pointer-events-none"
+              >
+                <div className="w-full h-full rounded-[22px] border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft)] flex flex-col items-center justify-center gap-3 text-center">
+                  <div className="w-14 h-14 rounded-[16px] bg-[var(--accent)] text-white shadow-[var(--shadow-accent)] flex items-center justify-center">
+                    <DownloadSimple size={28} weight="bold" />
+                  </div>
+                  <div className="text-[17px] font-semibold text-[var(--text-primary)]">
+                    {isEn ? 'Drop links or .txt playlist here' : '松开以捕获链接或批量清单'}
+                  </div>
+                  <div className="text-[13px] text-[var(--text-secondary)]">
+                    {isEn
+                      ? 'Single URL opens instant preview; multiple URLs or .txt switch to batch import.'
+                      : '单条网址将自动进入解析预览，多条链接或 .txt 文件将自动切换批量导入'}
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* First-run & re-runnable onboarding wizard */}
+          {settings && (
+            <OnboardingModal
+              open={showOnboarding}
+              canDismiss={Boolean(settings.onboardingCompleted)}
+              settings={settings}
+              env={env}
+              diskSpace={diskSpace}
+              onSaveSettings={handleSaveSettings}
+              onRefreshEnv={handleRefreshEnv}
+              onClose={() => setManualOnboardingOpen(false)}
+              onToast={pushToast}
+            />
           )}
-        </main>
 
-        {/* Full-window drag & drop overlay */}
-        <AnimatePresence>
-          {isDraggingOverlay && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.12 }}
-              className="fixed inset-0 z-50 bg-[var(--bg-overlay)] backdrop-blur-xl p-6 flex items-center justify-center pointer-events-none"
-            >
-              <div className="w-full h-full rounded-[22px] border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft)] flex flex-col items-center justify-center gap-3 text-center">
-                <div className="w-14 h-14 rounded-[16px] bg-[var(--accent)] text-white shadow-[var(--shadow-accent)] flex items-center justify-center">
-                  <DownloadSimple size={28} weight="bold" />
-                </div>
-                <div className="text-[17px] font-semibold text-[var(--text-primary)]">
-                  {isEn ? 'Drop links or .txt playlist here' : '松开以捕获链接或批量清单'}
-                </div>
-                <div className="text-[13px] text-[var(--text-secondary)]">
-                  {isEn
-                    ? 'Single URL opens instant preview; multiple URLs or .txt switch to batch import.'
-                    : '单条网址将自动进入解析预览，多条链接或 .txt 文件将自动切换批量导入'}
-                </div>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* First-run & re-runnable onboarding wizard */}
-        {settings && (
-          <OnboardingModal
-            open={showOnboarding}
-            canDismiss={Boolean(settings.onboardingCompleted)}
-            settings={settings}
-            env={env}
-            diskSpace={diskSpace}
-            onSaveSettings={handleSaveSettings}
-            onRefreshEnv={handleRefreshEnv}
-            onClose={() => setManualOnboardingOpen(false)}
-            onToast={pushToast}
+          {/* Privacy & compliance modal */}
+          <LegalModal
+            open={legalModalOpen}
+            legalAcceptedAt={settings?.legalAcceptedAt}
+            appVersion={env?.appVersion}
+            onClose={() => setLegalModalOpen(false)}
           />
-        )}
 
-        {/* Privacy & compliance modal */}
-        <LegalModal
-          open={legalModalOpen}
-          legalAcceptedAt={settings?.legalAcceptedAt}
-          appVersion={env?.appVersion}
-          onClose={() => setLegalModalOpen(false)}
-        />
+          {/* Unified confirm dialog */}
+          <ConfirmDialog
+            open={Boolean(pendingConfirm)}
+            options={pendingConfirm?.options ?? null}
+            onCancel={handleConfirmCancel}
+            onConfirm={handleConfirmOk}
+          />
 
-        {/* Unified confirm dialog */}
-        <ConfirmDialog
-          open={Boolean(pendingConfirm)}
-          options={pendingConfirm?.options ?? null}
-          onCancel={handleConfirmCancel}
-          onConfirm={handleConfirmOk}
-        />
-
-        {/* Global toast stack */}
-        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-      </div>
-    </MotionConfig>
+          {/* Global toast stack */}
+          <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+        </div>
+      </MotionConfig>
     </I18nProvider>
   );
 }

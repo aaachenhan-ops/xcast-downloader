@@ -20,7 +20,7 @@ import {
   shell,
   Tray,
 } from 'electron';
-import { LocalBridgeServer } from './bridge';
+import { clearAllExtensionCookies, LocalBridgeServer, removeEphemeralCookieFile } from './bridge';
 import {
   checkYtdlpUpdate,
   detectEnvironment,
@@ -35,6 +35,8 @@ import {
   AddWatcherPayload,
   AppSettings,
   ExtractTranscriptPayload,
+  PlatformId,
+  SaveTranscriptPayload,
   ThemeMode,
   BatchEnqueuePayload,
   ClipboardUrlEvent,
@@ -57,10 +59,11 @@ import {
   cancelActiveParse,
   DownloadManager,
   extractTranscript,
+  killActiveTranscriptProbesSync,
   parseMediaUrl,
   parsePlaylistUrl,
 } from './ytdlp';
-import { detectPlatform, extractCleanMediaUrl } from './platforms';
+import { detectPlatform, extractCleanMediaUrl, sanitizeSubfolderName } from './platforms';
 
 const ALLOWED_OPEN_EXTENSIONS = new Set([
   '.mp4',
@@ -132,11 +135,32 @@ let updater: AppUpdaterManager;
 let rendererReady = false;
 let pendingDeepLink: DeepLinkEvent | null = null;
 let pendingExtensionCapture: ExtensionCaptureEvent | null = null;
+let pendingTrayAction: TrayActionEvent | null = null;
 let lastConfiguredBridgePort: number | null = null;
+let bridgeSyncChain: Promise<void> = Promise.resolve();
+let lastTraySignature = '';
 let powerBlockerId: number | null = null;
 let clipboardTimer: NodeJS.Timeout | null = null;
 let lastClipboardText = '';
 let boundsSaveTimer: NodeJS.Timeout | null = null;
+
+const authorizedSessionDirs = new Set<string>();
+const authorizedSessionFiles = new Set<string>();
+
+const PLATFORM_FOLDER_MAP: Record<Exclude<PlatformId, 'all'>, string> = {
+  x: 'X',
+  youtube: 'YouTube',
+  instagram: 'Instagram',
+  facebook: 'Facebook',
+  tiktok: 'TikTok',
+  bilibili: 'Bilibili',
+  xiaohongshu: 'Xiaohongshu',
+  douyin: 'Douyin',
+  twitch: 'Twitch',
+  other: 'Other',
+};
+
+const WINDOWS_RESERVED_BASENAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 let isShuttingDown = false;
 let shutdownDone = false;
@@ -163,7 +187,9 @@ app.on('open-url', (event, rawUri) => {
 
 app.on('second-instance', (_event, argv) => {
   focusMainWindow();
-  const deepLinkArg = argv.find((arg) => typeof arg === 'string' && arg.startsWith('xcast://'));
+  const deepLinkArg = argv.find(
+    (arg) => typeof arg === 'string' && arg.toLowerCase().startsWith('xcast://')
+  );
   if (deepLinkArg) {
     handleDeepLinkUri(deepLinkArg);
   }
@@ -337,13 +363,16 @@ function resolveSafeWindowBounds(saved: WindowBounds | null): {
     return { width: defaultWidth, height: defaultHeight };
   }
 
-  const width = Math.min(primary.width, Math.max(920, saved.width || defaultWidth));
-  const height = Math.min(primary.height, Math.max(620, saved.height || defaultHeight));
+  const rawWidth = Math.max(920, saved.width || defaultWidth);
+  const rawHeight = Math.max(620, saved.height || defaultHeight);
 
   if (typeof saved.x === 'number' && typeof saved.y === 'number') {
-    const rect = { x: saved.x, y: saved.y, width, height };
-    const matched = screen.getDisplayMatching(rect);
+    const probeRect = { x: saved.x, y: saved.y, width: rawWidth, height: rawHeight };
+    const matched = screen.getDisplayMatching(probeRect);
     const area = matched.workArea;
+    const width = Math.min(area.width, rawWidth);
+    const height = Math.min(area.height, rawHeight);
+    const rect = { x: saved.x, y: saved.y, width, height };
     const overlapW = Math.min(rect.x + rect.width, area.x + area.width) - Math.max(rect.x, area.x);
     const overlapH = Math.min(rect.y + rect.height, area.y + area.height) - Math.max(rect.y, area.y);
     if (overlapW >= 120 && overlapH >= 120) {
@@ -351,6 +380,8 @@ function resolveSafeWindowBounds(saved: WindowBounds | null): {
     }
   }
 
+  const width = Math.min(primary.width, rawWidth);
+  const height = Math.min(primary.height, rawHeight);
   return { width, height, isMaximized: saved.isMaximized };
 }
 
@@ -373,6 +404,37 @@ function focusMainWindow(): void {
 function sendToRenderer<T>(channel: string, payload: T): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, payload);
+  }
+}
+
+function sendOrQueueTrayAction(action: TrayActionEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed() && rendererReady) {
+    focusMainWindow();
+    sendToRenderer('xcast:tray-action', action);
+  } else {
+    pendingTrayAction = action;
+    if (app.isReady()) {
+      focusMainWindow();
+    }
+  }
+}
+
+function flushPendingRendererEvents(): void {
+  if (!mainWindow || mainWindow.isDestroyed() || !rendererReady) return;
+  if (pendingDeepLink) {
+    const ev = pendingDeepLink;
+    pendingDeepLink = null;
+    sendToRenderer('xcast:deep-link', ev);
+  }
+  if (pendingExtensionCapture) {
+    const ev = pendingExtensionCapture;
+    pendingExtensionCapture = null;
+    sendToRenderer('xcast:extension-capture', ev);
+  }
+  if (pendingTrayAction) {
+    const ev = pendingTrayAction;
+    pendingTrayAction = null;
+    sendToRenderer('xcast:tray-action', ev);
   }
 }
 
@@ -417,7 +479,11 @@ function matchSupportedMediaUrl(text: string): { url: string; platform: string }
     if (!parsed.pathname || parsed.pathname === '/') return null;
     for (const rule of SUPPORTED_MEDIA_HOSTS) {
       if (rule.pattern.test(parsed.hostname)) {
-        return { url: safeUrl, platform: detectPlatform(safeUrl).label };
+        const detected = detectPlatform(safeUrl);
+        return {
+          url: safeUrl,
+          platform: detected.id === 'other' ? rule.platform : detected.label,
+        };
       }
     }
     return null;
@@ -487,9 +553,22 @@ function showNativeNotification(options: {
   }
 }
 
+function syncProgressIndicator(): void {
+  if (isShuttingDown || !manager) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const { recordingCount, vodProgress } = manager.getActiveSummary();
+  if (vodProgress !== null) {
+    mainWindow.setProgressBar(Math.max(0.02, Math.min(0.99, vodProgress)));
+  } else if (recordingCount > 0) {
+    mainWindow.setProgressBar(2, { mode: 'indeterminate' });
+  } else {
+    mainWindow.setProgressBar(-1);
+  }
+}
+
 function syncSystemIndicators(): void {
-  if (!manager) return;
-  const { activeCount, recordingCount, vodProgress } = manager.getActiveSummary();
+  if (isShuttingDown || !manager) return;
+  const { activeCount } = manager.getActiveSummary();
 
   // Dock badge (macOS)
   if (process.platform === 'darwin' && app.dock) {
@@ -501,15 +580,7 @@ function syncSystemIndicators(): void {
   }
 
   // Dock / Taskbar progress bar
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (vodProgress !== null) {
-      mainWindow.setProgressBar(Math.max(0.02, Math.min(0.99, vodProgress)));
-    } else if (recordingCount > 0) {
-      mainWindow.setProgressBar(2, { mode: 'indeterminate' });
-    } else {
-      mainWindow.setProgressBar(-1);
-    }
-  }
+  syncProgressIndicator();
 
   // Power save blocker (prevent macOS App Nap & sleep while downloading/recording)
   if (activeCount > 0) {
@@ -528,13 +599,23 @@ function syncSystemIndicators(): void {
   updateTrayState();
 }
 
-function updateTrayState(): void {
-  if (!tray || tray.isDestroyed()) return;
+function updateTrayState(force = false): void {
+  if (isShuttingDown || !tray || tray.isDestroyed() || !store || !manager) return;
   const settings = store.getSettings();
   const { activeCount, recordingCount } = manager.getActiveSummary();
   const tasks = manager.listTasks();
   const hasPausable = tasks.some((t) => !t.isLive && (t.status === 'downloading' || t.status === 'queued'));
   const hasPaused = tasks.some((t) => t.status === 'paused');
+  const isEn = settings.language === 'en';
+
+  const sig = `${activeCount}|${recordingCount}|${hasPausable ? 1 : 0}|${hasPaused ? 1 : 0}|${
+    settings.clipboardMonitor ? 1 : 0
+  }|${settings.watchlistEnabled ? 1 : 0}|${settings.language}`;
+
+  if (!force && sig === lastTraySignature) {
+    return;
+  }
+  lastTraySignature = sig;
 
   if (process.platform === 'darwin') {
     if (recordingCount > 0) {
@@ -544,10 +625,23 @@ function updateTrayState(): void {
     } else {
       tray.setTitle('');
     }
+  } else {
+    const tooltip =
+      activeCount > 0
+        ? isEn
+          ? `XCast (${activeCount} active)`
+          : `XCast（进行中：${activeCount} 项任务）`
+        : 'XCast Media Capture Workbench';
+    tray.setToolTip(tooltip);
   }
 
-  const summaryLabel =
-    activeCount > 0
+  const summaryLabel = isEn
+    ? activeCount > 0
+      ? recordingCount > 0
+        ? `Active: ${activeCount} (${recordingCount} live)`
+        : `Active: ${activeCount} download${activeCount > 1 ? 's' : ''}`
+      : 'Queue is idle'
+    : activeCount > 0
       ? recordingCount > 0
         ? `进行中：${activeCount} 项任务（含 ${recordingCount} 场直播录制）`
         : `进行中：${activeCount} 项下载任务`
@@ -555,16 +649,14 @@ function updateTrayState(): void {
 
   const menuTemplate: MenuItemConstructorOptions[] = [
     {
-      label: '显示 XCast 主窗口',
+      label: isEn ? 'Show XCast Window' : '显示 XCast 主窗口',
       click: () => focusMainWindow(),
     },
     {
-      label: '粘贴并解析剪贴板链接',
+      label: isEn ? 'Paste & Inspect Clipboard URL' : '粘贴并解析剪贴板链接',
       click: () => {
-        focusMainWindow();
         const url = clipboard.readText().trim();
-        const action: TrayActionEvent = { type: 'paste-and-parse', url };
-        sendToRenderer('xcast:tray-action', action);
+        sendOrQueueTrayAction({ type: 'paste-and-parse', url });
       },
     },
     { type: 'separator' },
@@ -573,14 +665,14 @@ function updateTrayState(): void {
       enabled: false,
     },
     {
-      label: '暂停全部下载',
+      label: isEn ? 'Pause All Downloads' : '暂停全部下载',
       enabled: hasPausable,
       click: () => {
         void manager.pauseAll();
       },
     },
     {
-      label: '继续全部下载',
+      label: isEn ? 'Resume All Downloads' : '继续全部下载',
       enabled: hasPaused,
       click: () => {
         void manager.resumeAll();
@@ -588,27 +680,29 @@ function updateTrayState(): void {
     },
     { type: 'separator' },
     {
-      label: '剪贴板自动监听',
+      label: isEn ? 'Clipboard Auto-Detect' : '剪贴板自动监听',
       type: 'checkbox',
       checked: settings.clipboardMonitor,
       click: (item) => {
-        store.saveSettings({ clipboardMonitor: item.checked });
+        const updated = store.saveSettings({ clipboardMonitor: item.checked });
         syncClipboardMonitor();
-        updateTrayState();
+        updateTrayState(true);
+        sendToRenderer('xcast:settings-updated', updated);
       },
     },
     {
-      label: '主播开播自动监控',
+      label: isEn ? 'Live Auto-Watch' : '主播开播自动监控',
       type: 'checkbox',
       checked: settings.watchlistEnabled,
       click: (item) => {
-        store.saveSettings({ watchlistEnabled: item.checked });
-        updateTrayState();
+        const updated = store.saveSettings({ watchlistEnabled: item.checked });
+        updateTrayState(true);
+        sendToRenderer('xcast:settings-updated', updated);
       },
     },
     { type: 'separator' },
     {
-      label: '退出 XCast',
+      label: isEn ? 'Quit XCast' : '退出 XCast',
       click: () => {
         app.quit();
       },
@@ -627,7 +721,7 @@ function setupTray(): void {
       tray.on('click', () => focusMainWindow());
       tray.on('double-click', () => focusMainWindow());
     }
-    updateTrayState();
+    updateTrayState(true);
   } catch (err) {
     logger.warn('tray', 'Failed to initialize menu bar tray', err);
   }
@@ -636,6 +730,7 @@ function setupTray(): void {
 function setupApplicationMenu(): void {
   const isDev = !app.isPackaged;
   const isMac = process.platform === 'darwin';
+  const isEn = store?.getSettings().language === 'en';
 
   const template: MenuItemConstructorOptions[] = [
     ...(isMac
@@ -643,87 +738,79 @@ function setupApplicationMenu(): void {
           {
             label: app.name,
             submenu: [
-              { role: 'about' as const, label: '关于 XCast' },
+              { role: 'about' as const, label: isEn ? 'About XCast' : '关于 XCast' },
               { type: 'separator' as const },
               {
-                label: '设置...',
+                label: isEn ? 'Settings...' : '设置...',
                 accelerator: 'CmdOrCtrl+,',
                 click: () => {
-                  focusMainWindow();
-                  sendToRenderer<TrayActionEvent>('xcast:tray-action', {
-                    type: 'navigate',
-                    tab: 'settings',
-                  });
+                  sendOrQueueTrayAction({ type: 'navigate', tab: 'settings' });
                 },
               },
               { type: 'separator' as const },
-              { role: 'services' as const, label: '服务' },
+              { role: 'services' as const, label: isEn ? 'Services' : '服务' },
               { type: 'separator' as const },
-              { role: 'hide' as const, label: '隐藏 XCast' },
-              { role: 'hideOthers' as const, label: '隐藏其他' },
-              { role: 'unhide' as const, label: '全部显示' },
+              { role: 'hide' as const, label: isEn ? 'Hide XCast' : '隐藏 XCast' },
+              { role: 'hideOthers' as const, label: isEn ? 'Hide Others' : '隐藏其他' },
+              { role: 'unhide' as const, label: isEn ? 'Show All' : '全部显示' },
               { type: 'separator' as const },
-              { role: 'quit' as const, label: '退出 XCast' },
+              { role: 'quit' as const, label: isEn ? 'Quit XCast' : '退出 XCast' },
             ],
           },
         ]
       : [
           {
-            label: '文件',
+            label: isEn ? 'File' : '文件',
             submenu: [
               {
-                label: '设置...',
+                label: isEn ? 'Settings...' : '设置...',
                 accelerator: 'CmdOrCtrl+,',
                 click: () => {
-                  focusMainWindow();
-                  sendToRenderer<TrayActionEvent>('xcast:tray-action', {
-                    type: 'navigate',
-                    tab: 'settings',
-                  });
+                  sendOrQueueTrayAction({ type: 'navigate', tab: 'settings' });
                 },
               },
               { type: 'separator' as const },
-              { role: 'quit' as const, label: '退出 XCast' },
+              { role: 'quit' as const, label: isEn ? 'Quit XCast' : '退出 XCast' },
             ],
           },
         ]),
     {
-      label: '编辑',
+      label: isEn ? 'Edit' : '编辑',
       submenu: [
-        { role: 'undo', label: '撤销' },
-        { role: 'redo', label: '重做' },
+        { role: 'undo', label: isEn ? 'Undo' : '撤销' },
+        { role: 'redo', label: isEn ? 'Redo' : '重做' },
         { type: 'separator' },
-        { role: 'cut', label: '剪切' },
-        { role: 'copy', label: '拷贝' },
-        { role: 'paste', label: '粘贴' },
-        { role: 'selectAll', label: '全选' },
+        { role: 'cut', label: isEn ? 'Cut' : '剪切' },
+        { role: 'copy', label: isEn ? 'Copy' : '拷贝' },
+        { role: 'paste', label: isEn ? 'Paste' : '粘贴' },
+        { role: 'selectAll', label: isEn ? 'Select All' : '全选' },
       ],
     },
     ...(isDev
       ? [
           {
-            label: '开发',
+            label: isEn ? 'Develop' : '开发',
             submenu: [
-              { role: 'reload' as const, label: '重新加载' },
-              { role: 'forceReload' as const, label: '强制重新加载' },
-              { role: 'toggleDevTools' as const, label: '切换开发者工具' },
+              { role: 'reload' as const, label: isEn ? 'Reload' : '重新加载' },
+              { role: 'forceReload' as const, label: isEn ? 'Force Reload' : '强制重新加载' },
+              { role: 'toggleDevTools' as const, label: isEn ? 'Toggle Developer Tools' : '切换开发者工具' },
             ],
           },
         ]
       : []),
     {
-      label: '窗口',
+      label: isEn ? 'Window' : '窗口',
       submenu: isMac
         ? [
-            { role: 'minimize', label: '最小化' },
-            { role: 'zoom', label: '缩放' },
+            { role: 'minimize', label: isEn ? 'Minimize' : '最小化' },
+            { role: 'zoom', label: isEn ? 'Zoom' : '缩放' },
             { type: 'separator' },
-            { role: 'close', label: '关闭窗口' },
-            { role: 'front', label: '前置全部窗口' },
+            { role: 'close', label: isEn ? 'Close Window' : '关闭窗口' },
+            { role: 'front', label: isEn ? 'Bring All to Front' : '前置全部窗口' },
           ]
         : [
-            { role: 'minimize', label: '最小化' },
-            { role: 'close', label: '关闭窗口' },
+            { role: 'minimize', label: isEn ? 'Minimize' : '最小化' },
+            { role: 'close', label: isEn ? 'Close Window' : '关闭窗口' },
           ],
     },
   ];
@@ -775,7 +862,10 @@ function syncWindowTheme(themeMode: ThemeMode): void {
 function createWindow(): void {
   const devUrl = getAllowedDevUrl();
   const safeBounds = resolveSafeWindowBounds(store.getWindowBounds());
-  syncWindowTheme(store.getSettings().themeMode);
+  const themeMode = store.getSettings().themeMode;
+  syncWindowTheme(themeMode);
+  const isDarkWin =
+    themeMode === 'dark' || (themeMode === 'system' && nativeTheme.shouldUseDarkColors);
 
   rendererReady = false;
   mainWindow = new BrowserWindow({
@@ -786,7 +876,8 @@ function createWindow(): void {
     minWidth: 920,
     minHeight: 620,
     show: false,
-    backgroundColor: process.platform === 'darwin' ? '#00000000' : '#F4F6F9',
+    backgroundColor:
+      process.platform === 'darwin' ? '#00000000' : isDarkWin ? '#1C1E23' : '#F4F6F9',
     autoHideMenuBar: process.platform !== 'darwin',
     vibrancy: process.platform === 'darwin' ? 'sidebar' : undefined,
     visualEffectState: process.platform === 'darwin' ? 'active' : undefined,
@@ -810,18 +901,7 @@ function createWindow(): void {
     mainWindow.show();
   });
 
-  mainWindow.webContents.once('did-finish-load', () => {
-    rendererReady = true;
-    if (pendingDeepLink) {
-      const ev = pendingDeepLink;
-      pendingDeepLink = null;
-      sendToRenderer('xcast:deep-link', ev);
-    }
-    if (pendingExtensionCapture) {
-      const ev = pendingExtensionCapture;
-      pendingExtensionCapture = null;
-      sendToRenderer('xcast:extension-capture', ev);
-    }
+  mainWindow.webContents.on('did-finish-load', () => {
     syncSystemIndicators();
   });
 
@@ -905,23 +985,58 @@ function createWindow(): void {
   }
 }
 
+function normalizeComparablePath(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function tryCanonicalRealpath(p: string): string {
+  const resolved = path.resolve(p);
+  try {
+    if (fs.existsSync(resolved)) {
+      return fs.realpathSync(resolved);
+    }
+    // Resolve existing parent directory when target file does not yet exist
+    const parent = path.dirname(resolved);
+    if (parent !== resolved && fs.existsSync(parent)) {
+      return path.join(fs.realpathSync(parent), path.basename(resolved));
+    }
+  } catch {
+    // fall back to path.resolve
+  }
+  return resolved;
+}
+
 function isPathWithinDir(targetPath: string, baseDir: string): boolean {
   if (!targetPath || !baseDir) return false;
   const norm = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
-  const resolvedTarget = norm(path.resolve(targetPath));
-  const resolvedBase = norm(path.resolve(baseDir));
-  return resolvedTarget === resolvedBase || resolvedTarget.startsWith(resolvedBase + path.sep);
+  const resolvedTarget = norm(tryCanonicalRealpath(targetPath));
+  const resolvedBase = norm(tryCanonicalRealpath(baseDir));
+  if (resolvedTarget === resolvedBase) return true;
+  const basePrefix = resolvedBase.endsWith(path.sep) ? resolvedBase : `${resolvedBase}${path.sep}`;
+  return resolvedTarget.startsWith(basePrefix);
 }
 
 function isAuthorizedOutputPath(filePath: string): boolean {
   const resolved = path.resolve(filePath);
+  const comparable = normalizeComparablePath(tryCanonicalRealpath(resolved));
+
+  if (authorizedSessionFiles.has(comparable)) {
+    return true;
+  }
+  for (const dir of authorizedSessionDirs) {
+    if (isPathWithinDir(resolved, dir)) {
+      return true;
+    }
+  }
+
   const settings = store.getSettings();
   if (isPathWithinDir(resolved, settings.downloadDir)) {
     return true;
   }
   const tasks = manager.listTasks();
   for (const task of tasks) {
-    if (task.outputPath && path.resolve(task.outputPath) === resolved) {
+    if (task.outputPath && normalizeComparablePath(tryCanonicalRealpath(task.outputPath)) === comparable) {
       return true;
     }
     if (task.outputDir && isPathWithinDir(resolved, task.outputDir)) {
@@ -935,6 +1050,61 @@ function isAuthorizedOutputPath(filePath: string): boolean {
     }
   }
   return false;
+}
+
+function registerAuthorizedDir(dirPath: string): void {
+  if (!dirPath) return;
+  authorizedSessionDirs.add(tryCanonicalRealpath(dirPath));
+}
+
+function registerAuthorizedFile(filePath: string): void {
+  if (!filePath) return;
+  authorizedSessionFiles.add(normalizeComparablePath(tryCanonicalRealpath(filePath)));
+}
+
+function sanitizeTranscriptBaseName(rawTitle: string): string {
+  let cleaned = (rawTitle || 'transcript')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, ' ')
+    .replace(/[. ]+$/g, '')
+    .trim()
+    .slice(0, 80);
+  if (!cleaned || WINDOWS_RESERVED_BASENAMES.test(cleaned)) {
+    cleaned = cleaned ? `_${cleaned}` : 'transcript';
+  }
+  return cleaned;
+}
+
+function resolveUniqueFilePath(dir: string, stem: string, ext: string): string {
+  let candidate = path.join(dir, `${stem}.${ext}`);
+  if (!fs.existsSync(candidate)) {
+    return candidate;
+  }
+  for (let i = 2; i < 1000; i += 1) {
+    candidate = path.join(dir, `${stem} (${i}).${ext}`);
+    if (!fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return path.join(dir, `${stem}-${Date.now()}.${ext}`);
+}
+
+function cleanupUnreferencedEphemeralCookie(cookiePath?: string, excludeTaskId?: string): void {
+  if (!cookiePath || !store) return;
+  const keepStatuses = new Set(['queued', 'downloading', 'recording', 'finalizing', 'paused']);
+  const stillReferenced =
+    manager
+      ?.listTasks()
+      .some(
+        (t) =>
+          t.id !== excludeTaskId &&
+          keepStatuses.has(t.status) &&
+          t.ephemeralCookieFile === cookiePath
+      ) ?? false;
+  if (!stillReferenced) {
+    removeEphemeralCookieFile(cookiePath, store.getDataDir());
+  }
 }
 
 function sanitizeParseOverrides(raw: unknown): ParseOverrideSettings {
@@ -965,30 +1135,48 @@ function sanitizeParseOverrides(raw: unknown): ParseOverrideSettings {
   return safe;
 }
 
-async function syncLocalBridge(): Promise<void> {
-  if (!bridge || !store) return;
-  const { bridgeEnabled, bridgePort } = store.getSettings();
+function syncLocalBridge(throwOnError = false): Promise<void> {
+  const task = bridgeSyncChain
+    .catch(() => {})
+    .then(async () => {
+      if (!bridge || !store || isShuttingDown) return;
+      const { bridgeEnabled, bridgePort } = store.getSettings();
 
-  if (!bridgeEnabled) {
-    bridge.stop();
-    lastConfiguredBridgePort = null;
-    return;
-  }
+      if (!bridgeEnabled) {
+        if (bridge.isRunning()) {
+          await bridge.stopAsync();
+        } else {
+          bridge.stop();
+        }
+        lastConfiguredBridgePort = null;
+        return;
+      }
 
-  if (bridge.isRunning() && lastConfiguredBridgePort === bridgePort) {
-    return;
-  }
+      if (bridge.isRunning() && lastConfiguredBridgePort === bridgePort) {
+        return;
+      }
 
-  if (bridge.isRunning()) {
-    await bridge.stopAsync();
-  }
+      if (bridge.isRunning()) {
+        await bridge.stopAsync();
+      }
 
-  try {
-    await bridge.start(bridgePort);
-    lastConfiguredBridgePort = bridgePort;
-  } catch (err) {
-    logger.warn('bridge', `Unable to start local bridge on port ${bridgePort}`, err);
-  }
+      try {
+        await bridge.start(bridgePort);
+        lastConfiguredBridgePort = bridgePort;
+      } catch (err) {
+        lastConfiguredBridgePort = null;
+        logger.warn('bridge', `Unable to start local bridge on port ${bridgePort}`, err);
+        if (throwOnError) {
+          throw new Error(
+            `无法在 127.0.0.1:${bridgePort} 启动本地扩展 Bridge 服务：${
+              err instanceof Error ? err.message : String(err)
+            }`
+          );
+        }
+      }
+    });
+  bridgeSyncChain = task.catch(() => {});
+  return task;
 }
 
 function secureHandle<Args extends unknown[], Result>(
@@ -1027,10 +1215,15 @@ function registerIpcHandlers(): void {
     if (partial.themeMode !== undefined) {
       syncWindowTheme(updated.themeMode);
     }
+    if (partial.language !== undefined) {
+      setupApplicationMenu();
+    }
     syncClipboardMonitor();
-    updateTrayState();
+    updateTrayState(partial.language !== undefined);
     updater?.syncFeedUrl();
-    await syncLocalBridge();
+    const shouldThrowBridgeErr =
+      partial.bridgeEnabled === true || partial.bridgePort !== undefined;
+    await syncLocalBridge(shouldThrowBridgeErr);
     manager.pumpQueue();
     return updated;
   });
@@ -1049,7 +1242,10 @@ function registerIpcHandlers(): void {
   secureHandle('xcast:open-logs-folder', async () => {
     const logsDir = logger.getLogsDir();
     fs.mkdirSync(logsDir, { recursive: true });
-    await shell.openPath(logsDir);
+    const errMsg = await shell.openPath(logsDir);
+    if (errMsg) {
+      throw new Error(`无法打开运行日志目录：${errMsg}`);
+    }
   });
 
   // App self-updater IPC (decoupled from yt-dlp hot-upgrade)
@@ -1066,7 +1262,7 @@ function registerIpcHandlers(): void {
   });
 
   secureHandle('xcast:install-app-update', async () => {
-    updater.installUpdate();
+    await updater.installUpdate();
   });
 
   // Browser extension bridge & onboarding IPC
@@ -1099,12 +1295,21 @@ function registerIpcHandlers(): void {
         focusMainWindow();
       });
       notification.show();
-      return { ok: true, message: '测试通知已发送，请查看屏幕右上角提醒。' };
+      return {
+        ok: true,
+        message:
+          process.platform === 'win32'
+            ? '测试通知已发送，请查看任务栏右下角通知中心。'
+            : '测试通知已发送，请查看屏幕右上角提醒。',
+      };
     } catch (err) {
       logger.warn('notification', 'Test notification failed', err);
       return {
         ok: false,
-        message: '发送通知失败，请在「系统设置 > 通知 > XCast」中确认通知权限。',
+        message:
+          process.platform === 'win32'
+            ? '发送通知失败，请在「Windows 设置 > 系统 > 通知」中确认允许 XCast 通知。'
+            : '发送通知失败，请在「系统设置 > 通知 > XCast」中确认通知权限。',
       };
     }
   });
@@ -1137,7 +1342,78 @@ function registerIpcHandlers(): void {
   });
 
   secureHandle('xcast:extract-transcript', async (_event, payload: ExtractTranscriptPayload) => {
-    return extractTranscript(payload, store.getSettings(), store.getDataDir());
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw new Error('无效的字幕提取参数。');
+    }
+    const res = await extractTranscript(payload, store.getSettings(), store.getDataDir());
+    if (res.savedPath) {
+      registerAuthorizedDir(path.dirname(res.savedPath));
+      registerAuthorizedFile(res.savedPath);
+    }
+    return res;
+  });
+
+  secureHandle('xcast:save-transcript', async (_event, payload: SaveTranscriptPayload) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw new Error('无效的文稿保存参数。');
+    }
+    if (typeof payload.content !== 'string' || !payload.content.trim()) {
+      throw new Error('文稿内容为空，无法保存。');
+    }
+    if (Buffer.byteLength(payload.content, 'utf8') > 20 * 1024 * 1024) {
+      throw new Error('文稿体积超过 20 MB 安全上限。');
+    }
+    if (
+      typeof payload.outputDir !== 'string' ||
+      !payload.outputDir.trim() ||
+      /[\x00-\x1f\x7f]/.test(payload.outputDir)
+    ) {
+      throw new Error('无效的保存目录路径。');
+    }
+    const format = payload.format === 'markdown' || payload.format === 'srt' || payload.format === 'txt'
+      ? payload.format
+      : null;
+    if (!format) {
+      throw new Error('不支持的文稿导出格式。');
+    }
+
+    const baseDir = path.resolve(payload.outputDir.trim());
+    if (!isAuthorizedOutputPath(baseDir)) {
+      logger.warn('security', `Blocked save-transcript outside authorized dirs: ${baseDir}`);
+      throw new Error('出于安全策略，仅允许将文稿保存到已授权的下载目录或已选择的文件夹。');
+    }
+    const settings = store.getSettings();
+    let targetDir = baseDir;
+    if (settings.subfolderByPlatform) {
+      const platformKey =
+        payload.platform && payload.platform !== 'all' && payload.platform in PLATFORM_FOLDER_MAP
+          ? (payload.platform as Exclude<PlatformId, 'all'>)
+          : 'other';
+      const folder = sanitizeSubfolderName(PLATFORM_FOLDER_MAP[platformKey]) || 'Other';
+      targetDir = path.join(baseDir, folder);
+    }
+    fs.mkdirSync(targetDir, { recursive: true });
+
+    const ext = format === 'markdown' ? 'md' : format === 'srt' ? 'srt' : 'txt';
+    const safeStem = sanitizeTranscriptBaseName(payload.title || 'transcript');
+    const safeLang =
+      typeof payload.language === 'string'
+        ? payload.language.trim().replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24)
+        : '';
+    const fullStem = safeLang ? `${safeStem}.${safeLang}` : safeStem;
+    const savedPath = resolveUniqueFilePath(targetDir, fullStem, ext);
+
+    fs.writeFileSync(savedPath, payload.content, 'utf8');
+    registerAuthorizedDir(baseDir);
+    registerAuthorizedDir(targetDir);
+    registerAuthorizedFile(savedPath);
+    logger.info('main', `Saved transcript to ${savedPath}`);
+    return { savedPath };
+  });
+
+  secureHandle('xcast:renderer-ready', async () => {
+    rendererReady = true;
+    flushPendingRendererEvents();
   });
 
   secureHandle('xcast:cancel-parse', async () => {
@@ -1246,7 +1522,9 @@ function registerIpcHandlers(): void {
       ? await dialog.showOpenDialog(targetWindow, options)
       : await dialog.showOpenDialog(options);
     if (result.canceled || result.filePaths.length === 0) return null;
-    return result.filePaths[0];
+    const picked = result.filePaths[0];
+    registerAuthorizedDir(picked);
+    return picked;
   });
 
   secureHandle('xcast:pick-cookie-file', async () => {
@@ -1267,10 +1545,24 @@ function registerIpcHandlers(): void {
 
   secureHandle('xcast:pick-binary-file', async (_event, tool: 'yt-dlp' | 'ffmpeg') => {
     const targetWindow = mainWindow || BrowserWindow.getFocusedWindow();
+    const isWin = process.platform === 'win32';
+    const defaultBinDir = isWin
+      ? undefined
+      : fs.existsSync('/opt/homebrew/bin')
+        ? '/opt/homebrew/bin'
+        : '/usr/local/bin';
     const options: Electron.OpenDialogOptions = {
       title: `选择 ${tool === 'ffmpeg' ? 'ffmpeg' : 'yt-dlp'} 可执行文件`,
       properties: ['openFile'],
-      defaultPath: '/opt/homebrew/bin',
+      ...(defaultBinDir ? { defaultPath: defaultBinDir } : {}),
+      ...(isWin
+        ? {
+            filters: [
+              { name: 'Executable', extensions: ['exe'] },
+              { name: 'All Files', extensions: ['*'] },
+            ],
+          }
+        : {}),
     };
     const result = targetWindow
       ? await dialog.showOpenDialog(targetWindow, options)
@@ -1314,7 +1606,12 @@ function registerIpcHandlers(): void {
     } else {
       const parent = path.dirname(resolved);
       if (isAuthorizedOutputPath(parent) && fs.existsSync(parent)) {
-        await shell.openPath(parent);
+        const errMsg = await shell.openPath(parent);
+        if (errMsg) {
+          throw new Error(`无法打开所在目录：${errMsg}`);
+        }
+      } else {
+        throw new Error('文件或目录不存在，可能已被移动或删除。');
       }
     }
   });
@@ -1345,9 +1642,21 @@ function registerIpcHandlers(): void {
 }
 
 if (gotSingleInstanceLock) {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.xcast.downloader');
+  }
+
   app.whenReady().then(async () => {
     app.setName('XCast');
     logger.info('main', `XCast starting (version=${app.getVersion()}, packaged=${app.isPackaged})`);
+
+    // Handle Windows/Linux cold-start xcast:// deep link passed via process.argv
+    const coldDeepLinkArg = process.argv.find(
+      (arg) => typeof arg === 'string' && arg.toLowerCase().startsWith('xcast://')
+    );
+    if (coldDeepLinkArg) {
+      handleDeepLinkUri(coldDeepLinkArg);
+    }
 
     // Register xcast:// protocol
     try {
@@ -1370,20 +1679,36 @@ if (gotSingleInstanceLock) {
       dataDir: store.getDataDir(),
       onCapture: async (input) => {
         if (input.autoDownload) {
-          const task = await manager.enqueueFromExtension({
-            url: input.url,
-            ephemeralCookieFile: input.cookieFilePath,
-            pageTitle: input.pageTitle,
-          });
-          showNativeNotification({
-            title: '扩展捕获已加入下载队列',
-            body: task.title,
-            onClick: () => {
-              focusMainWindow();
-              sendToRenderer<TrayActionEvent>('xcast:tray-action', { type: 'navigate', tab: 'queue' });
-            },
-          });
-          return { mode: 'download', taskId: task.id };
+          // Validate URL synchronously & return HTTP 200 immediately so companion extension never hits 7s timeout.
+          const safeUrl = assertHttpUrl(input.url);
+          void manager
+            .enqueueFromExtension({
+              url: safeUrl,
+              ephemeralCookieFile: input.cookieFilePath,
+              pageTitle: input.pageTitle,
+            })
+            .then((task) => {
+              showNativeNotification({
+                title: '扩展捕获已加入下载队列',
+                body: task.title,
+                onClick: () => {
+                  sendOrQueueTrayAction({ type: 'navigate', tab: 'queue' });
+                },
+              });
+            })
+            .catch((err) => {
+              logger.error('bridge', `Async extension autoDownload failed for ${safeUrl}`, err);
+              cleanupUnreferencedEphemeralCookie(input.cookieFilePath);
+              showNativeNotification({
+                title: '扩展极速下载失败',
+                body: err instanceof Error ? err.message : '解析或入队失败，请点击前往主界面查看',
+                force: true,
+                onClick: () => {
+                  sendOrQueueTrayAction({ type: 'navigate', tab: 'capture' });
+                },
+              });
+            });
+          return { mode: 'download' };
         }
 
         const captureEvent: ExtensionCaptureEvent = {
@@ -1409,10 +1734,17 @@ if (gotSingleInstanceLock) {
     updater.setStatusListener((state) => {
       sendToRenderer('xcast:app-update-status', state);
     });
-    updater.setBeforeInstallHook(() => {
+    updater.setBeforeInstallHook(async () => {
+      if (shutdownDone) return;
       isShuttingDown = true;
       cleanupSyncResources();
+      try {
+        await manager?.shutdownAll();
+      } catch (err) {
+        logger.error('main', 'Error during shutdownAll before update install', err);
+      }
       store?.flushSync();
+      shutdownDone = true;
     });
 
     manager.setUpdateListener((tasks: DownloadTask[]) => {
@@ -1422,10 +1754,11 @@ if (gotSingleInstanceLock) {
 
     manager.setProgressListener((patches: TaskProgressPatch[]) => {
       sendToRenderer('xcast:task-progress', patches);
-      syncSystemIndicators();
+      syncProgressIndicator();
     });
 
     manager.setLifecycleListener((event) => {
+      if (isShuttingDown) return;
       if (event.type === 'task-completed') {
         showNativeNotification({
           title: event.task.isLive ? '直播录制已保存' : '下载完成',
@@ -1443,8 +1776,7 @@ if (gotSingleInstanceLock) {
           title: '任务失败',
           body: `${event.task.title}：${event.task.error || '发生未知错误'}`,
           onClick: () => {
-            focusMainWindow();
-            sendToRenderer<TrayActionEvent>('xcast:tray-action', { type: 'navigate', tab: 'queue' });
+            sendOrQueueTrayAction({ type: 'navigate', tab: 'queue' });
           },
         });
       } else if (event.type === 'low-disk-stop') {
@@ -1453,12 +1785,12 @@ if (gotSingleInstanceLock) {
           body: `录制「${event.task.title}」已自动停止并保存，防止文件损坏。`,
           force: true,
           onClick: () => {
-            focusMainWindow();
-            sendToRenderer<TrayActionEvent>('xcast:tray-action', { type: 'navigate', tab: 'queue' });
+            sendOrQueueTrayAction({ type: 'navigate', tab: 'queue' });
           },
         });
       } else if (event.type === 'task-ended') {
         watchlist.handleTaskEnded(event.task);
+        cleanupUnreferencedEphemeralCookie(event.task.ephemeralCookieFile, event.task.id);
       }
     });
 
@@ -1471,17 +1803,22 @@ if (gotSingleInstanceLock) {
         title: `主播开播：${watcher.displayName}`,
         body: `已自动开始录制「${task.title}」`,
         onClick: () => {
-          focusMainWindow();
-          sendToRenderer<TrayActionEvent>('xcast:tray-action', { type: 'navigate', tab: 'queue' });
+          sendOrQueueTrayAction({ type: 'navigate', tab: 'queue' });
         },
       });
+    });
+
+    nativeTheme.on('updated', () => {
+      if (store?.getSettings().themeMode === 'system') {
+        syncWindowTheme('system');
+      }
     });
 
     const devUrl = getAllowedDevUrl();
     setupSessionSecurity(devUrl);
     setupApplicationMenu();
     registerIpcHandlers();
-    await syncLocalBridge();
+    await syncLocalBridge(false);
     createWindow();
     setupTray();
     syncClipboardMonitor();
@@ -1503,7 +1840,10 @@ if (gotSingleInstanceLock) {
     }
     bridge?.stop();
     killActiveEnvProbesSync();
+    killActiveTranscriptProbesSync();
     watchlist?.stop();
+    clearAllExtensionCookies(store?.getDataDir());
+    lastTraySignature = '';
     if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {
       powerSaveBlocker.stop(powerBlockerId);
       powerBlockerId = null;

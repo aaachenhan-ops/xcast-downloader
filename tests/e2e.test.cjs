@@ -200,7 +200,7 @@ async function run() {
         updatedAt: now,
       },
       {
-        id: 'e2e-canceled-2',
+        id: 'e2e-interrupted-2',
         url: 'https://x.com/test/status/2',
         title: 'Interrupted Task',
         uploader: 'Test',
@@ -210,8 +210,26 @@ async function run() {
         formatLabel: 'best',
         audioOnly: false,
         outputDir: tmpOut,
-        status: 'canceled',
+        status: 'paused',
         progress: 25,
+        error: '上次应用退出时任务已中断，可点击重试继续下载',
+        logs: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'e2e-manual-canceled-3',
+        url: 'https://x.com/test/status/3',
+        title: 'Manually Canceled Task',
+        uploader: 'Test',
+        isLive: false,
+        liveFromStart: false,
+        formatId: 'best',
+        formatLabel: 'best',
+        audioOnly: false,
+        outputDir: tmpOut,
+        status: 'canceled',
+        progress: 15,
         logs: [],
         createdAt: now,
         updatedAt: now,
@@ -219,15 +237,18 @@ async function run() {
     ],
     true
   );
+  store.flushSync();
 
   const manager2 = new DownloadManager(store);
   const retriedCount = await manager2.retryAllInterrupted();
-  assert.strictEqual(retriedCount, 2, `Expected 2 retried tasks, got ${retriedCount}`);
+  assert.strictEqual(retriedCount, 2, `Expected 2 retried tasks (failed + interrupted), got ${retriedCount}`);
+  const manualCanceled = manager2.listTasks().find((t) => t.id === 'e2e-manual-canceled-3');
+  assert.strictEqual(manualCanceled?.status, 'canceled', 'Manually canceled task must remain canceled');
   await manager2.cancelTask('e2e-failed-1').catch(() => {});
-  await manager2.cancelTask('e2e-canceled-2').catch(() => {});
+  await manager2.cancelTask('e2e-interrupted-2').catch(() => {});
   await manager2.shutdownAll();
-  if (typeof store.flushAllSync === 'function') store.flushAllSync();
-  pass('E2E 5 · Batch Retry Interrupted/Failed Tasks', `re-queued ${retriedCount} interrupted/failed tasks`);
+  store.flushSync();
+  pass('E2E 5 · Batch Retry Interrupted/Failed Tasks', `re-queued ${retriedCount} interrupted/failed tasks (skipped manual cancel)`);
 
   console.log(`\nALL ${results.length} LIVE E2E SUITES PASSED!`);
 }
@@ -237,6 +258,7 @@ run()
     console.error('\n[E2E FAIL]', err);
     process.exitCode = 1;
   })
-  .finally(() => {
+  .finally(async () => {
+    await new Promise((r) => setTimeout(r, 30));
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });

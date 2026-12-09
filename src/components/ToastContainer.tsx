@@ -7,6 +7,7 @@ import {
   XCircle,
   X,
 } from '@phosphor-icons/react';
+import { useI18n } from '../i18n';
 
 export type ToastTone = 'success' | 'info' | 'warning' | 'error';
 
@@ -51,6 +52,7 @@ const TONE_STYLES: Record<
 };
 
 export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismiss }) => {
+  const { t } = useI18n();
   return (
     <div
       aria-live="polite"
@@ -94,7 +96,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
               </div>
               <button
                 type="button"
-                aria-label="关闭通知"
+                aria-label={t('关闭通知', 'Dismiss notification')}
                 onClick={() => onDismiss(toast.id)}
                 className="p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-control)] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
               >

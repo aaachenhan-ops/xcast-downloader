@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import {
+  AppSettings,
   AppUpdateState,
   ClipboardUrlEvent,
   DeepLinkEvent,
@@ -43,8 +44,10 @@ const api: XCastAPI = {
   parseUrl: (url, overrideSettings) => ipcRenderer.invoke('xcast:parse-url', url, overrideSettings),
   parsePlaylist: (url, overrideSettings) => ipcRenderer.invoke('xcast:parse-playlist', url, overrideSettings),
   extractTranscript: (payload) => ipcRenderer.invoke('xcast:extract-transcript', payload),
+  saveTranscript: (payload) => ipcRenderer.invoke('xcast:save-transcript', payload),
   cancelParse: () => ipcRenderer.invoke('xcast:cancel-parse'),
   enqueueBatch: (payload) => ipcRenderer.invoke('xcast:enqueue-batch', payload),
+  notifyRendererReady: () => ipcRenderer.invoke('xcast:renderer-ready'),
 
   listTasks: () => ipcRenderer.invoke('xcast:list-tasks'),
   startDownload: (payload) => ipcRenderer.invoke('xcast:start-download', payload),
@@ -84,6 +87,7 @@ const api: XCastAPI = {
   onTrayAction: (listener) => subscribe<TrayActionEvent>('xcast:tray-action', listener),
   onAppUpdateStatus: (listener) => subscribe<AppUpdateState>('xcast:app-update-status', listener),
   onExtensionCapture: (listener) => subscribe<ExtensionCaptureEvent>('xcast:extension-capture', listener),
+  onSettingsUpdated: (listener) => subscribe<AppSettings>('xcast:settings-updated', listener),
 };
 
 contextBridge.exposeInMainWorld('xcast', api);

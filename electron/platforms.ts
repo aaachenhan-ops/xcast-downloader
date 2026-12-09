@@ -35,17 +35,45 @@ const TRACKING_PARAMS = new Set([
   'previous_page',
 ]);
 
+const WINDOWS_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
+const PLATFORM_META_MAP: Record<Exclude<PlatformId, 'all'>, PlatformMeta> = {
+  x: { id: 'x', label: 'X / Twitter', folderName: 'X' },
+  youtube: { id: 'youtube', label: 'YouTube', folderName: 'YouTube' },
+  instagram: { id: 'instagram', label: 'Instagram', folderName: 'Instagram' },
+  facebook: { id: 'facebook', label: 'Facebook', folderName: 'Facebook' },
+  tiktok: { id: 'tiktok', label: 'TikTok', folderName: 'TikTok' },
+  bilibili: { id: 'bilibili', label: 'Bilibili', folderName: 'Bilibili' },
+  xiaohongshu: { id: 'xiaohongshu', label: '小红书', folderName: 'Xiaohongshu' },
+  douyin: { id: 'douyin', label: '抖音', folderName: 'Douyin' },
+  twitch: { id: 'twitch', label: 'Twitch', folderName: 'Twitch' },
+  other: { id: 'other', label: '在线视频', folderName: 'Other' },
+};
+
+export function getPlatformMeta(id?: PlatformId): PlatformMeta {
+  if (!id || id === 'all') {
+    return PLATFORM_META_MAP.other;
+  }
+  return PLATFORM_META_MAP[id] || PLATFORM_META_MAP.other;
+}
+
 export function detectPlatform(rawUrl: string): PlatformMeta {
   try {
     const host = new URL(rawUrl).hostname.toLowerCase();
     if (host === 'x.com' || host.endsWith('.x.com') || host === 'twitter.com' || host.endsWith('.twitter.com') || host === 't.co') {
-      return { id: 'x', label: 'X / Twitter', folderName: 'X' };
+      return PLATFORM_META_MAP.x;
     }
-    if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be') {
-      return { id: 'youtube', label: 'YouTube', folderName: 'YouTube' };
+    if (
+      host === 'youtube.com' ||
+      host.endsWith('.youtube.com') ||
+      host === 'youtu.be' ||
+      host === 'youtube-nocookie.com' ||
+      host.endsWith('.youtube-nocookie.com')
+    ) {
+      return PLATFORM_META_MAP.youtube;
     }
     if (host === 'instagram.com' || host.endsWith('.instagram.com') || host === 'instagr.am') {
-      return { id: 'instagram', label: 'Instagram', folderName: 'Instagram' };
+      return PLATFORM_META_MAP.instagram;
     }
     if (
       host === 'facebook.com' ||
@@ -54,10 +82,10 @@ export function detectPlatform(rawUrl: string): PlatformMeta {
       host === 'fb.com' ||
       host.endsWith('.fb.com')
     ) {
-      return { id: 'facebook', label: 'Facebook', folderName: 'Facebook' };
+      return PLATFORM_META_MAP.facebook;
     }
     if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
-      return { id: 'tiktok', label: 'TikTok', folderName: 'TikTok' };
+      return PLATFORM_META_MAP.tiktok;
     }
     if (
       host === 'bilibili.com' ||
@@ -65,7 +93,7 @@ export function detectPlatform(rawUrl: string): PlatformMeta {
       host === 'b23.tv' ||
       host === 'bili2233.cn'
     ) {
-      return { id: 'bilibili', label: 'Bilibili', folderName: 'Bilibili' };
+      return PLATFORM_META_MAP.bilibili;
     }
     if (
       host === 'xiaohongshu.com' ||
@@ -73,7 +101,7 @@ export function detectPlatform(rawUrl: string): PlatformMeta {
       host === 'xhslink.com' ||
       host.endsWith('.xhslink.com')
     ) {
-      return { id: 'xiaohongshu', label: '小红书', folderName: 'Xiaohongshu' };
+      return PLATFORM_META_MAP.xiaohongshu;
     }
     if (
       host === 'douyin.com' ||
@@ -81,15 +109,94 @@ export function detectPlatform(rawUrl: string): PlatformMeta {
       host === 'iesdouyin.com' ||
       host.endsWith('.iesdouyin.com')
     ) {
-      return { id: 'douyin', label: '抖音', folderName: 'Douyin' };
+      return PLATFORM_META_MAP.douyin;
     }
     if (host === 'twitch.tv' || host.endsWith('.twitch.tv')) {
-      return { id: 'twitch', label: 'Twitch', folderName: 'Twitch' };
+      return PLATFORM_META_MAP.twitch;
     }
   } catch {
     // ignore malformed URL
   }
-  return { id: 'other', label: '在线视频', folderName: 'Other' };
+  return PLATFORM_META_MAP.other;
+}
+
+function stripTrailingUrlPunctuation(rawUrl: string): string {
+  let candidate = rawUrl;
+  let prev = '';
+  while (candidate !== prev) {
+    prev = candidate;
+    candidate = candidate.replace(/[.,;:!?'"`]+$/, '');
+    while (candidate.endsWith(')')) {
+      const opens = (candidate.match(/\(/g) || []).length;
+      const closes = (candidate.match(/\)/g) || []).length;
+      if (closes > opens) {
+        candidate = candidate.slice(0, -1);
+      } else {
+        break;
+      }
+    }
+    while (candidate.endsWith(']')) {
+      const opens = (candidate.match(/\[/g) || []).length;
+      const closes = (candidate.match(/\]/g) || []).length;
+      if (closes > opens) {
+        candidate = candidate.slice(0, -1);
+      } else {
+        break;
+      }
+    }
+    while (candidate.endsWith('}')) {
+      const opens = (candidate.match(/\{/g) || []).length;
+      const closes = (candidate.match(/\}/g) || []).length;
+      if (closes > opens) {
+        candidate = candidate.slice(0, -1);
+      } else {
+        break;
+      }
+    }
+  }
+  return candidate;
+}
+
+function stripTrackingParamsPreservingEncoding(urlStr: string, platform: Exclude<PlatformId, 'all'>): string {
+  const hashIdx = urlStr.indexOf('#');
+  const hashPart = hashIdx >= 0 ? urlStr.slice(hashIdx) : '';
+  const withoutHash = hashIdx >= 0 ? urlStr.slice(0, hashIdx) : urlStr;
+  const queryIdx = withoutHash.indexOf('?');
+  if (queryIdx < 0) return urlStr;
+
+  const basePart = withoutHash.slice(0, queryIdx);
+  const rawQuery = withoutHash.slice(queryIdx + 1);
+  if (!rawQuery) return urlStr;
+
+  const segments = rawQuery.split('&');
+  const kept: string[] = [];
+  let stripped = false;
+
+  for (const seg of segments) {
+    if (!seg) continue;
+    const eqIdx = seg.indexOf('=');
+    const rawKey = eqIdx >= 0 ? seg.slice(0, eqIdx) : seg;
+    const rawVal = eqIdx >= 0 ? seg.slice(eqIdx + 1) : '';
+    let decodedKey = rawKey;
+    try {
+      decodedKey = decodeURIComponent(rawKey);
+    } catch {
+      // keep raw key
+    }
+    const lowerKey = decodedKey.toLowerCase();
+    if (TRACKING_PARAMS.has(lowerKey)) {
+      stripped = true;
+      continue;
+    }
+    if (platform === 'x' && lowerKey === 's' && /^\d+$/.test(rawVal)) {
+      stripped = true;
+      continue;
+    }
+    kept.push(seg);
+  }
+
+  if (!stripped) return urlStr;
+  return kept.length > 0 ? `${basePart}?${kept.join('&')}${hashPart}` : `${basePart}${hashPart}`;
 }
 
 export function extractCleanMediaUrl(rawInput: string): string {
@@ -103,20 +210,21 @@ export function extractCleanMediaUrl(rawInput: string): string {
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(trimmed)) {
     throw new Error('链接包含非法控制字符，已拒绝执行。');
   }
-  if (trimmed.startsWith('-')) {
+
+  // Extract strict ASCII URL substring so CJK/fullwidth share texts (Xiaohongshu/Douyin/Bilibili)
+  // and trailing punctuation on bare links are cleanly truncated without corrupting signed tokens.
+  const match = trimmed.match(/https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/i);
+  if (!match) {
+    if (trimmed.startsWith('-')) {
+      throw new Error('非法链接格式，不允许以连字符开头。');
+    }
+    throw new Error('未在文本中识别到有效的 http:// 或 https:// 链接。');
+  }
+
+  const candidate = stripTrailingUrlPunctuation(match[0]);
+  if (candidate.startsWith('-')) {
     throw new Error('非法链接格式，不允许以连字符开头。');
   }
-
-  let candidate = trimmed;
-  // Support pasting mobile share texts such as Bilibili/TikTok snippets with embedded URLs
-  if (!/^https?:\/\/\S+$/i.test(trimmed)) {
-    const match = trimmed.match(/https?:\/\/[^\s<>"'`\u3000]+/i);
-    if (!match) {
-      throw new Error('未在文本中识别到有效的 http:// 或 https:// 链接。');
-    }
-    candidate = match[0].replace(/[.,;:!?)\]}'"。，；！？】）」》]+$/, '');
-  }
-
   if (/[\x00-\x1f\x7f]/.test(candidate)) {
     throw new Error('链接包含非法换行或控制字符，已拒绝执行。');
   }
@@ -135,24 +243,9 @@ export function extractCleanMediaUrl(rawInput: string): string {
     throw new Error('链接缺少有效域名，请检查后重试。');
   }
 
-  // Strip harmless tracking query parameters without touching signed tokens
-  const keys = Array.from(parsed.searchParams.keys());
-  let stripped = false;
-  for (const key of keys) {
-    if (TRACKING_PARAMS.has(key.toLowerCase())) {
-      parsed.searchParams.delete(key);
-      stripped = true;
-    }
-  }
-
-  // Remove X share ?s=20 query param safely while preserving other URLs untouched
+  // Strip harmless tracking query parameters without re-encoding signed tokens (e.g. xsec_token)
   const platform = detectPlatform(parsed.href).id;
-  if (platform === 'x' && parsed.searchParams.has('s') && /^\d+$/.test(parsed.searchParams.get('s') || '')) {
-    parsed.searchParams.delete('s');
-    stripped = true;
-  }
-
-  return stripped ? parsed.toString() : candidate;
+  return stripTrackingParamsPreservingEncoding(candidate, platform);
 }
 
 export function detectPlaylistHint(
@@ -180,10 +273,27 @@ export function detectPlaylistHint(
     }
 
     if (platform === 'bilibili') {
-      if (parsed.searchParams.has('p') || /\/medialist\/play\//i.test(parsed.pathname)) {
+      if (parsed.searchParams.has('p')) {
+        // yt-dlp BiliBiliIE only expands multi-part anthologies when ?p= is omitted
+        const playlistCopy = new URL(parsed.toString());
+        playlistCopy.searchParams.delete('p');
         return {
           detected: true,
-          reason: '检测到 Bilibili 分 P 或合集视频，可展开批量选集',
+          reason: '检测到 Bilibili 分 P 视频，可展开全部选集下载',
+          playlistUrl: playlistCopy.toString(),
+        };
+      }
+      if (
+        /\/medialist\/play\//i.test(parsed.pathname) ||
+        /\/list\//i.test(parsed.pathname) ||
+        /\/channel\/(?:collectiondetail|seriesdetail)/i.test(parsed.pathname) ||
+        /\/lists\/\d+/i.test(parsed.pathname) ||
+        /\/bangumi\/play\/ss\d+/i.test(parsed.pathname) ||
+        /\/favlist/i.test(parsed.pathname)
+      ) {
+        return {
+          detected: true,
+          reason: '检测到 Bilibili 合集或播放列表，可展开批量选集',
           playlistUrl: parsed.toString(),
         };
       }
@@ -232,17 +342,49 @@ export function getPlatformHint(
   return undefined;
 }
 
+function sliceCodePointsSafe(str: string, maxUnits: number): string {
+  if (str.length <= maxUnits) return str;
+  let sliced = str.slice(0, maxUnits);
+  const lastCode = sliced.charCodeAt(sliced.length - 1);
+  // Avoid cutting in the middle of a UTF-16 surrogate pair (e.g. emojis)
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    sliced = sliced.slice(0, -1);
+  }
+  return sliced;
+}
+
 export function sanitizeSubfolderName(rawName?: string): string | undefined {
   if (typeof rawName !== 'string') return undefined;
-  const cleaned = rawName
+  let cleaned = rawName
     .replace(/[\x00-\x1f\x7f]/g, '')
     .replace(/[\\/:*?"<>|]/g, '_')
     .replace(/\.{2,}/g, '_')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 64);
+    .trim();
+  cleaned = sliceCodePointsSafe(cleaned, 64).replace(/[\s.]+$/, '').trim();
   if (!cleaned || cleaned === '.' || cleaned === '..') {
     return undefined;
+  }
+  if (WINDOWS_RESERVED_NAME_RE.test(cleaned)) {
+    cleaned = `_${cleaned}`;
+  }
+  return cleaned;
+}
+
+export function sanitizeFileStem(rawName: string | undefined, fallback = 'file', maxLen = 80): string {
+  if (typeof rawName !== 'string') return fallback;
+  let cleaned = rawName
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\.{2,}/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim();
+  cleaned = sliceCodePointsSafe(cleaned, maxLen).replace(/[\s.]+$/, '').trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return fallback;
+  }
+  if (WINDOWS_RESERVED_NAME_RE.test(cleaned)) {
+    cleaned = `_${cleaned}`;
   }
   return cleaned;
 }

@@ -47,8 +47,8 @@
   - **Playlist & Multi-Part Drawer** for YouTube playlists and Bilibili multi-P videos
   - **Lossless & Pro Audio Export** (`M4A`, `MP3`, `FLAC`, `WAV`)
   - **H.264 / QuickTime Compatibility Mode**, embedded chapters, Bilibili Danmaku (`.xml`), standalone cover art (`.jpg`), and automatic platform subfolder archiving
-  - **Live Broadcast DVR & Watchlist**: Record X / Twitch livestreams from the start and monitor creators automatically
-- **Companion Browser Extension (`v1.2.0`)**: One-click *"Send to XCast"* button & right-click menu across all 9 platforms. Passes authenticated browser cookies strictly over `127.0.0.1` with a per-install Bearer token (no macOS Keychain popups!).
+  - **Live Broadcast DVR & Watchlist**: Monitor live channels on **Twitch**, **YouTube Live**, **Bilibili Live**, and **Kick** (plus direct X broadcast/Spaces links) and record from the start automatically
+- **Companion Browser Extension (`v1.2.1`)**: One-click *"Send to XCast"* button & right-click menu across all 9 platforms. Passes authenticated browser cookies strictly over `127.0.0.1` with a per-install Bearer token (no macOS Keychain popups!).
 - **100% Local & Private**: Zero accounts, zero cloud servers, zero analytics, zero telemetry. Everything runs directly on your machine using bundled standalone `yt-dlp` and `ffmpeg`.
 
 ---
@@ -64,7 +64,7 @@
 | 1-Click AI Transcript (`.md` / `.txt` / `.srt`) | **Built-in** | No | No | No | Manual flags |
 | Precision Clipping + SponsorBlock | **Visual Controls** | Partial | No | Flags | Manual flags |
 | Live Stream Watchlist & DVR | **Built-in** | No | No | No | External script |
-| Cookie Auth Without Keychain Prompts | **Companion Ext v1.2.0** | Safari Ext | No | Keychain | Keychain / file |
+| Cookie Auth Without Keychain Prompts | **Companion Ext v1.2.1** | Safari Ext | No | Keychain | Keychain / file |
 | Zero Cloud Relay / 100% Local | **Yes** | Yes | Server-proxied | Yes | Yes |
 
 ---
@@ -76,7 +76,7 @@ Download the latest release from [GitHub Releases](https://github.com/aaachenhan
 - **macOS (Apple Silicon M1/M2/M3/M4)**: `XCast-x.y.z-mac-arm64.dmg`
 - **macOS (Intel)**: `XCast-x.y.z-mac-x64.dmg`
 - **Windows (x64)**: `XCast-x.y.z-win-x64-setup.exe` (Installer) or `XCast-x.y.z-win-x64-portable.exe` (Portable)
-- **Companion Browser Extension**: `xcast-companion-extension-v1.2.0.zip`
+- **Companion Browser Extension**: `xcast-companion-extension-v1.2.1.zip`
 
 ### macOS First-Launch Guide (Unsigned Open-Source Build)
 
@@ -102,7 +102,7 @@ xattr -cr /Applications/XCast.app
 
 ### Companion Browser Extension (Chrome / Edge / Brave / Arc)
 
-1. Download and unzip `xcast-companion-extension-v1.2.0.zip` (or open **Settings -> Browser Extension** inside XCast).
+1. Download and unzip `xcast-companion-extension-v1.2.1.zip` (or open **Settings -> Browser Extension** inside XCast).
 2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted folder.
 4. Copy the local **Pairing Token** from XCast **Settings** into the extension popup once.
