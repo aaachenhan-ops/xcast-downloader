@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Build & packaging outputs
+dist/
+dist-electron/
+release/
+
+# Downloaded third-party standalone binaries (fetch via `npm run fetch:bin`)
+resources/bin/
+
+# Logs & temporary files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+tmp/
+.tmp/
+.env
+.env.*

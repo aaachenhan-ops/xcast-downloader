@@ -1,0 +1,177 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & unit tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Fetch standalone macOS binaries (${{ matrix.arch }})
+        run: node scripts/fetch-binaries.mjs --platform=darwin --arch=${{ matrix.arch }} --no-proxy
+
+      - name: Build macOS DMG & ZIP (${{ matrix.arch }})
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: |
+          npm run build
+          npx electron-builder --mac dmg zip --${{ matrix.arch }} --publish never
+
+      - name: Package companion browser extension (arm64 job)
+        if: matrix.arch == 'arm64'
+        run: npm run pack:ext
+
+      - name: Verify ad-hoc codesign on packaged app
+        run: |
+          APP_DIR=$(find release -maxdepth 2 -name "XCast.app" | head -n 1)
+          echo "Verifying $APP_DIR"
+          codesign -vvv "$APP_DIR"
+
+      - name: Rename macOS updater feed per architecture
+        run: |
+          if [ -f release/latest-mac.yml ]; then
+            mv release/latest-mac.yml "release/latest-mac-${{ matrix.arch }}.yml"
+          fi
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.blockmap
+            release/latest-mac-*.yml
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & unit tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Fetch standalone Windows x64 binaries
+        run: node scripts/fetch-binaries.mjs --platform=win32 --arch=x64 --no-proxy
+
+      - name: Build Windows NSIS installer & portable exe
+        run: |
+          npm run build
+          npx electron-builder --win nsis portable --x64 --publish never
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Merge macOS updater feeds & generate SHA256SUMS.txt
+        working-directory: dist-release
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const files = ["latest-mac-arm64.yml", "latest-mac-x64.yml"].filter((f) => fs.existsSync(f));
+            if (files.length === 1) {
+              fs.copyFileSync(files[0], "latest-mac.yml");
+            } else if (files.length === 2) {
+              const arm = fs.readFileSync("latest-mac-arm64.yml", "utf8");
+              const x64 = fs.readFileSync("latest-mac-x64.yml", "utf8");
+              const x64Match = x64.match(/files:\n([\s\S]*?)\npath:/);
+              const merged = x64Match ? arm.replace(/\npath:/, "\n" + x64Match[1] + "\npath:") : arm;
+              fs.writeFileSync("latest-mac.yml", merged, "utf8");
+            }
+          '
+          ls -lh
+          sha256sum *.dmg *.zip *.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ### Downloads
+
+            - **macOS (Apple Silicon M1/M2/M3/M4)**: `XCast-*-mac-arm64.dmg`
+            - **macOS (Intel)**: `XCast-*-mac-x64.dmg`
+            - **Windows (x64)**: `XCast-*-win-x64-setup.exe` (installer) or `XCast-*-win-x64-portable.exe` (portable)
+            - **Companion Browser Extension (Chrome / Edge / Brave / Arc)**: `xcast-companion-extension-*.zip`
+
+            > **macOS First-Launch Note (Unsigned Open-Source Build)**
+            > Because XCast is community-maintained without a paid Apple Developer ID certificate, macOS Gatekeeper may show *"XCast is damaged and can't be opened"* after downloading from the web. Drag `XCast.app` into `/Applications`, then run once in Terminal:
+            > ```bash
+            > xattr -cr /Applications/XCast.app
+            > ```
+          files: |
+            dist-release/*.dmg
+            dist-release/*.zip
+            dist-release/*.exe
+            dist-release/*.blockmap
+            dist-release/latest-mac.yml
+            dist-release/latest.yml
+            dist-release/SHA256SUMS.txt

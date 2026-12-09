@@ -1,0 +1,163 @@
+{
+  "name": "xcast-downloader",
+  "version": "1.0.0",
+  "description": "Open-source macOS & Windows native media capture workbench for X, YouTube, Instagram, Facebook, TikTok, Bilibili, Xiaohongshu, Douyin & Twitch, featuring 4K/watermark-free downloads, live recording, clipping, SponsorBlock & 1-click AI transcripts.",
+  "license": "GPL-3.0-only",
+  "author": "XCast Contributors",
+  "homepage": "https://github.com/aaachenhan-ops/xcast-downloader#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/aaachenhan-ops/xcast-downloader.git"
+  },
+  "keywords": [
+    "electron",
+    "yt-dlp",
+    "video-downloader",
+    "macos",
+    "youtube",
+    "tiktok",
+    "bilibili",
+    "twitter",
+    "x",
+    "xiaohongshu",
+    "douyin",
+    "twitch",
+    "livestream-recorder",
+    "ai-transcript"
+  ],
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "clean": "node -e \"const fs=require('node:fs');for(const d of ['dist','dist-electron'])fs.rmSync(d,{recursive:true,force:true})\"",
+    "dev": "concurrently -k \"npm:dev:vite\" \"wait-on http://localhost:5173 && electron .\"",
+    "dev:vite": "vite",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build:renderer": "vite build",
+    "build": "npm run clean && npm run build:renderer && npm run build:electron",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "fetch:bin": "node scripts/fetch-binaries.mjs",
+    "pack:ext": "node scripts/pack-extension.mjs",
+    "test": "npm run build:electron && node tests/unit.test.cjs",
+    "test:e2e": "npm run build:electron && node tests/e2e.test.cjs",
+    "start": "npm run build && electron .",
+    "pack:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir",
+    "dist:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg zip",
+    "dist:win": "npm run build && electron-builder --win nsis portable"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "@phosphor-icons/react": "^2.1.7",
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.1.0",
+    "concurrently": "^9.1.2",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12",
+    "motion": "^12.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "wait-on": "^8.0.2"
+  },
+  "build": {
+    "appId": "com.xcast.downloader",
+    "productName": "XCast",
+    "asar": true,
+    "npmRebuild": false,
+    "afterPack": "scripts/after-pack.cjs",
+    "protocols": [
+      {
+        "name": "XCast URL",
+        "schemes": [
+          "xcast"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.utilities",
+      "icon": "build/icon.icns",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}",
+      "hardenedRuntime": false
+    },
+    "dmg": {
+      "title": "XCast ${version}",
+      "contents": [
+        {
+          "x": 140,
+          "y": 190
+        },
+        {
+          "x": 400,
+          "y": 190,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "artifactName": "${productName}-${version}-win-${arch}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-win-${arch}-portable.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "releaseType": "release"
+      }
+    ],
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/bin",
+        "to": "bin",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "browser-extension",
+        "to": "browser-extension",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    }
+  }
+}

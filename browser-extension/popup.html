@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>XCast 伴生助手</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <img
+            class="brand-icon"
+            src="icons/icon-48.png"
+            width="22"
+            height="22"
+            alt="XCast"
+          />
+          <span class="brand-name">XCast</span>
+          <span class="brand-tag">伴生助手</span>
+        </div>
+
+        <button
+          id="status-pill"
+          class="status-pill"
+          type="button"
+          data-status="checking"
+          title="点击重新检测本地 XCast 连接"
+        >
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="status-text" class="status-text">检测连接中...</span>
+        </button>
+      </header>
+
+      <section class="card page-card" aria-label="当前页面信息">
+        <div class="page-meta">
+          <span id="site-badge" class="site-badge">网页</span>
+          <span class="page-label">当前标签页</span>
+        </div>
+
+        <h1 id="page-title" class="page-title">正在读取当前页面...</h1>
+        <p id="page-url" class="page-url font-mono-tabular" title=""></p>
+
+        <div class="divider"></div>
+
+        <div class="cookie-row">
+          <div class="cookie-copy">
+            <span class="cookie-title">附带当前站点 Cookie（免 macOS 钥匙串弹窗）</span>
+            <span class="cookie-sub">仅在内存临时导出并通过本地环回发送</span>
+          </div>
+          <button
+            id="cookie-switch"
+            class="switch"
+            type="button"
+            role="switch"
+            aria-checked="true"
+            aria-label="附带当前站点 Cookie"
+          >
+            <span class="switch-thumb" aria-hidden="true"></span>
+          </button>
+        </div>
+      </section>
+
+      <section class="actions" aria-label="捕获操作">
+        <button id="btn-preview" class="btn btn-primary" type="button">
+          <span class="btn-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="2.2" />
+              <path d="M16.24 7.76a6 6 0 0 1 0 8.48" />
+              <path d="M7.76 16.24a6 6 0 0 1 0-8.48" />
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              <path d="M4.93 19.07a10 10 0 0 1 0-14.14" />
+            </svg>
+          </span>
+          <span id="btn-preview-label">发送到 XCast 预览</span>
+        </button>
+
+        <button id="btn-download" class="btn btn-secondary" type="button">
+          <span class="btn-icon btn-icon-accent" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v12" />
+              <polyline points="7 11 12 16 17 11" />
+              <path d="M5 20h14" />
+            </svg>
+          </span>
+          <span id="btn-download-label">按默认画质直接下载</span>
+        </button>
+      </section>
+
+      <div
+        id="feedback-banner"
+        class="feedback"
+        role="status"
+        aria-live="polite"
+        hidden
+      >
+        <span id="feedback-text"></span>
+      </div>
+
+      <section class="card settings-card" aria-label="连接设置">
+        <button
+          id="settings-toggle"
+          class="settings-header"
+          type="button"
+          aria-expanded="false"
+          aria-controls="settings-panel"
+        >
+          <span class="settings-title-group">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="7" x2="20" y2="7" />
+              <line x1="4" y1="17" x2="20" y2="17" />
+              <circle cx="9" cy="7" r="2.2" fill="#13151A" />
+              <circle cx="15" cy="17" r="2.2" fill="#13151A" />
+            </svg>
+            <span>连接设置</span>
+          </span>
+          <span class="settings-summary-group">
+            <span id="settings-summary" class="settings-summary font-mono-tabular">127.0.0.1:47821</span>
+            <svg id="settings-chevron" class="chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </span>
+        </button>
+
+        <div id="settings-panel" class="settings-body" hidden>
+          <div class="field">
+            <label class="field-label" for="input-port">本地 Bridge 端口</label>
+            <input
+              id="input-port"
+              class="input font-mono-tabular"
+              type="number"
+              min="1024"
+              max="65535"
+              step="1"
+              placeholder="47821"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="input-token">安全配对码</label>
+            <div class="input-wrap">
+              <input
+                id="input-token"
+                class="input input-has-addon font-mono-tabular"
+                type="password"
+                placeholder="从 XCast 设置页复制 32 位配对码"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button
+                id="btn-toggle-token"
+                class="input-addon"
+                type="button"
+                aria-label="显示或隐藏配对码"
+                title="显示或隐藏配对码"
+              >
+                <svg id="icon-eye-open" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z" />
+                  <circle cx="12" cy="12" r="2.8" />
+                </svg>
+                <svg id="icon-eye-closed" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+                  <path d="M17.94 17.94A10.94 10.94 0 0 1 12 18.5C5.8 18.5 2 12 2 12a18.8 18.8 0 0 1 5.06-5.94" />
+                  <path d="M9.9 5.7A10.6 10.6 0 0 1 12 5.5c6.2 0 10 6.5 10 6.5a18.9 18.9 0 0 1-2.16 3.04" />
+                  <line x1="2" y1="2" x2="22" y2="22" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="settings-actions">
+            <button id="btn-save-settings" class="btn-mini btn-mini-accent" type="button">
+              保存设置
+            </button>
+            <button id="btn-test-connection" class="btn-mini btn-mini-neutral" type="button">
+              连通测试
+            </button>
+          </div>
+
+          <p id="settings-feedback" class="settings-feedback" hidden></p>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="4" y="11" width="16" height="10" rx="2" />
+          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        </svg>
+        <span>仅与本机 127.0.0.1 通信，Cookie 不落盘不外传</span>
+      </footer>
+    </main>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

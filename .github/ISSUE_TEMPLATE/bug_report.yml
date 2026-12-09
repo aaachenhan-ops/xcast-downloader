@@ -1,0 +1,66 @@
+name: Bug Report
+description: Report a bug, parsing error, or download failure in XCast
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve XCast! Please avoid pasting private cookies, auth tokens, or personal credentials.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon arm64)
+        - macOS (Intel x64)
+        - Windows (x64)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: XCast & Engine Version
+      placeholder: "e.g. XCast v1.0.0 / yt-dlp 2026.x / ffmpeg 9.x"
+    validations:
+      required: true
+  - type: dropdown
+    id: site
+    attributes:
+      label: Target Platform
+      options:
+        - X / Twitter
+        - YouTube
+        - Instagram
+        - Facebook
+        - TikTok
+        - Bilibili
+        - Xiaohongshu (小红书)
+        - Douyin (抖音)
+        - Twitch
+        - Other / UI / Packaging
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Paste URL ...
+        2. Select format / option ...
+        3. Observe error ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Task Logs (Redacted)
+      description: Paste relevant log lines from the XCast Queue drawer (remove any personal paths or tokens).
+      render: text

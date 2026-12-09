@@ -1,0 +1,290 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 680" width="1280" height="680" role="img" aria-label="XCast macOS Light and Dark Apple Native Vibrancy Interface Preview">
+  <defs>
+    <linearGradient id="bgCanvas" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F2F5FA"/>
+      <stop offset="52%" stop-color="#EBF0F7"/>
+      <stop offset="100%" stop-color="#E2E8F0"/>
+    </linearGradient>
+    <radialGradient id="blueGlow" cx="76%" cy="24%" r="48%">
+      <stop offset="0%" stop-color="#0071E3" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0071E3" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="darkFrame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#222326"/>
+      <stop offset="100%" stop-color="#1A1B1E"/>
+    </linearGradient>
+    <linearGradient id="lightSidebar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F4F5F7"/>
+      <stop offset="100%" stop-color="#ECEEF2"/>
+    </linearGradient>
+    <linearGradient id="thumbLight" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B2545"/>
+      <stop offset="55%" stop-color="#134074"/>
+      <stop offset="100%" stop-color="#0071E3"/>
+    </linearGradient>
+    <linearGradient id="thumbDark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="60%" stop-color="#1E3A5F"/>
+      <stop offset="100%" stop-color="#0A84FF"/>
+    </linearGradient>
+    <filter id="shadowSoft" x="-10%" y="-10%" width="125%" height="130%">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+    <filter id="shadowDeep" x="-10%" y="-10%" width="125%" height="130%">
+      <feDropShadow dx="0" dy="26" stdDeviation="28" flood-color="#020617" flood-opacity="0.28"/>
+    </filter>
+    <style>
+      .font-sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .font-mono { font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Canvas Backdrop -->
+  <rect width="1280" height="680" rx="20" fill="url(#bgCanvas)"/>
+  <rect width="1280" height="680" rx="20" fill="url(#blueGlow)"/>
+
+  <!-- Subtle editorial grid dots -->
+  <g fill="#94A3B8" opacity="0.22">
+    <circle cx="48" cy="48" r="2"/><circle cx="78" cy="48" r="2"/><circle cx="108" cy="48" r="2"/>
+    <circle cx="48" cy="78" r="2"/><circle cx="78" cy="78" r="2"/><circle cx="108" cy="78" r="2"/>
+    <circle cx="1172" cy="602" r="2"/><circle cx="1202" cy="602" r="2"/><circle cx="1232" cy="602" r="2"/>
+    <circle cx="1172" cy="632" r="2"/><circle cx="1202" cy="632" r="2"/><circle cx="1232" cy="632" r="2"/>
+  </g>
+
+  <!-- ========================================================= -->
+  <!-- BACKGROUND RIGHT WINDOW: DARK MODE (Apple Native Dark)    -->
+  <!-- ========================================================= -->
+  <g transform="translate(530, 52)" filter="url(#shadowDeep)">
+    <rect width="700" height="538" rx="16" fill="url(#darkFrame)" stroke="#383A40" stroke-width="1"/>
+    <!-- Dark Sidebar -->
+    <path d="M16,0 H176 V538 H16 A16,16 0 0 1 0,522 V16 A16,16 0 0 1 16,0 Z" fill="#25272B"/>
+    <line x1="176" y1="0" x2="176" y2="538" stroke="#34363C" stroke-width="1"/>
+
+    <!-- Traffic Lights -->
+    <circle cx="22" cy="22" r="5.5" fill="#FF5F57"/>
+    <circle cx="40" cy="22" r="5.5" fill="#FEBC2E"/>
+    <circle cx="58" cy="22" r="5.5" fill="#28C840"/>
+
+    <!-- Brand -->
+    <rect x="20" y="48" width="26" height="26" rx="7" fill="#0A84FF"/>
+    <text x="33" y="66" text-anchor="middle" fill="#FFFFFF" font-size="14" font-weight="700" class="font-sans">X</text>
+    <text x="55" y="61" fill="#F5F5F7" font-size="14" font-weight="700" class="font-sans">XCast</text>
+    <text x="55" y="74" fill="#8E8E93" font-size="10" class="font-sans">Media Workbench</text>
+
+    <!-- Nav items -->
+    <rect x="14" y="96" width="148" height="32" rx="8" fill="#0A84FF" fill-opacity="0.22"/>
+    <text x="32" y="116" fill="#64B5FF" font-size="12" font-weight="600" class="font-sans">Capture</text>
+    <text x="32" y="148" fill="#A1A1AA" font-size="12" class="font-sans">Queue</text>
+    <rect x="132" y="136" width="22" height="16" rx="8" fill="#0A84FF"/>
+    <text x="143" y="147" text-anchor="middle" fill="#FFFFFF" font-size="9.5" font-weight="700" class="font-mono">3</text>
+    <text x="32" y="180" fill="#A1A1AA" font-size="12" class="font-sans">Watchlist</text>
+    <text x="32" y="212" fill="#A1A1AA" font-size="12" class="font-sans">Settings</text>
+
+    <!-- Dark Sidebar Bottom Telemetry -->
+    <rect x="14" y="424" width="148" height="58" rx="10" fill="#1C1E22" stroke="#34363C" stroke-width="1"/>
+    <circle cx="28" cy="442" r="4" fill="#30D158"/>
+    <text x="38" y="446" fill="#E5E5EA" font-size="10.5" font-weight="600" class="font-sans">Engines Ready</text>
+    <text x="24" y="464" fill="#8E8E93" font-size="9.5" class="font-mono">yt-dlp 2026 | ffmpeg 9</text>
+
+    <!-- Theme & Lang Pills -->
+    <rect x="14" y="494" width="84" height="28" rx="14" fill="#2F3136" stroke="#3F4147"/>
+    <text x="56" y="512" text-anchor="middle" fill="#E5E5EA" font-size="10.5" font-weight="600" class="font-sans">Dark Mode</text>
+    <rect x="104" y="494" width="58" height="28" rx="14" fill="#2F3136" stroke="#3F4147"/>
+    <text x="133" y="512" text-anchor="middle" fill="#64B5FF" font-size="10.5" font-weight="700" class="font-sans">EN / 中</text>
+
+    <!-- Dark Main Content: AI Transcript + Queue Showcase -->
+    <text x="204" y="56" fill="#F5F5F7" font-size="18" font-weight="700" class="font-sans">AI Transcript &amp; 4K Capture</text>
+    <rect x="590" y="38" width="84" height="24" rx="12" fill="#0A84FF" fill-opacity="0.18"/>
+    <text x="632" y="54" text-anchor="middle" fill="#64B5FF" font-size="10.5" font-weight="600" class="font-sans">Dark Mode</text>
+
+    <!-- AI Transcript Preview Card -->
+    <rect x="204" y="80" width="470" height="224" rx="14" fill="#26282D" stroke="#363940" stroke-width="1"/>
+    <text x="224" y="108" fill="#F5F5F7" font-size="13" font-weight="600" class="font-sans">AI Transcript Studio</text>
+    <text x="372" y="108" fill="#8E8E93" font-size="11" class="font-mono">en · 148 cues</text>
+
+    <!-- Format Pills -->
+    <rect x="224" y="122" width="128" height="24" rx="12" fill="#0A84FF"/>
+    <text x="288" y="138" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="600" class="font-sans">Markdown Timeline</text>
+    <rect x="360" y="122" width="124" height="24" rx="12" fill="#1C1E22" stroke="#3A3D45"/>
+    <text x="422" y="138" text-anchor="middle" fill="#D1D5DB" font-size="10.5" class="font-sans">Plain Text (For AI)</text>
+    <rect x="492" y="122" width="52" height="24" rx="12" fill="#1C1E22" stroke="#3A3D45"/>
+    <text x="518" y="138" text-anchor="middle" fill="#D1D5DB" font-size="10.5" class="font-sans">SRT</text>
+
+    <!-- Monospace Transcript Text -->
+    <rect x="224" y="158" width="430" height="100" rx="10" fill="#18191C" stroke="#2F3138"/>
+    <text x="238" y="180" fill="#64B5FF" font-size="11" font-weight="600" class="font-mono"># Keynote: Building Fast Native Tools</text>
+    <text x="238" y="200" fill="#D1D5DB" font-size="10.5" class="font-mono">**[00:00]** Welcome everyone. Today we open-source</text>
+    <text x="238" y="218" fill="#D1D5DB" font-size="10.5" class="font-mono">a zero-telemetry media workbench for 9 platforms...</text>
+    <text x="238" y="238" fill="#9CA3AF" font-size="10.5" class="font-mono">**[00:45]** Copy clean text directly to ChatGPT / Claude.</text>
+
+    <!-- Action Buttons -->
+    <rect x="444" y="268" width="102" height="26" rx="13" fill="#0A84FF"/>
+    <text x="495" y="285" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="600" class="font-sans">Copy for AI</text>
+    <rect x="554" y="268" width="100" height="26" rx="13" fill="#2F3238" stroke="#454852"/>
+    <text x="604" y="285" text-anchor="middle" fill="#E5E5EA" font-size="10.5" font-weight="600" class="font-sans">Save .md</text>
+
+    <!-- Active Queue Card -->
+    <rect x="204" y="322" width="470" height="186" rx="14" fill="#26282D" stroke="#363940" stroke-width="1"/>
+    <text x="224" y="348" fill="#F5F5F7" font-size="13" font-weight="600" class="font-sans">Active Queue</text>
+    <text x="580" y="348" fill="#30D158" font-size="11" font-weight="600" class="font-mono">24.8 MB/s</text>
+
+    <!-- Queue Item 1 -->
+    <rect x="224" y="364" width="430" height="58" rx="10" fill="#1E2024"/>
+    <rect x="234" y="374" width="60" height="38" rx="6" fill="url(#thumbDark)"/>
+    <text x="264" y="397" text-anchor="middle" fill="#FFFFFF" font-size="9" font-weight="700" class="font-mono">4K 60</text>
+    <text x="306" y="388" fill="#F5F5F7" font-size="11.5" font-weight="600" class="font-sans">YouTube 4K HDR Documentary [SponsorBlock]</text>
+    <rect x="306" y="399" width="260" height="6" rx="3" fill="#2F323A"/>
+    <rect x="306" y="399" width="204" height="6" rx="3" fill="#0A84FF"/>
+    <text x="578" y="405" fill="#64B5FF" font-size="10.5" font-weight="700" class="font-mono">78%</text>
+
+    <!-- Queue Item 2 -->
+    <rect x="224" y="432" width="430" height="58" rx="10" fill="#1E2024"/>
+    <rect x="234" y="442" width="60" height="38" rx="6" fill="#164E63"/>
+    <text x="264" y="465" text-anchor="middle" fill="#FFFFFF" font-size="9" font-weight="700" class="font-mono">CLEAN</text>
+    <text x="306" y="456" fill="#F5F5F7" font-size="11.5" font-weight="600" class="font-sans">TikTok Watermark-Free 1080p + Cover .jpg</text>
+    <rect x="306" y="467" width="260" height="6" rx="3" fill="#2F323A"/>
+    <rect x="306" y="467" width="260" height="6" rx="3" fill="#30D158"/>
+    <text x="578" y="473" fill="#30D158" font-size="10.5" font-weight="700" class="font-mono">Done</text>
+  </g>
+
+  <!-- ========================================================= -->
+  <!-- FOREGROUND LEFT WINDOW: LIGHT MODE (Apple Native Light)   -->
+  <!-- ========================================================= -->
+  <g transform="translate(50, 96)" filter="url(#shadowSoft)">
+    <rect width="750" height="540" rx="16" fill="#FFFFFF" stroke="#D1D5DB" stroke-width="1"/>
+    <!-- Light Vibrancy Sidebar -->
+    <path d="M16,0 H190 V540 H16 A16,16 0 0 1 0,524 V16 A16,16 0 0 1 16,0 Z" fill="url(#lightSidebar)"/>
+    <line x1="190" y1="0" x2="190" y2="540" stroke="#E5E7EB" stroke-width="1"/>
+
+    <!-- Traffic Lights -->
+    <circle cx="22" cy="22" r="5.5" fill="#FF5F57"/>
+    <circle cx="40" cy="22" r="5.5" fill="#FEBC2E"/>
+    <circle cx="58" cy="22" r="5.5" fill="#28C840"/>
+
+    <!-- Brand -->
+    <rect x="20" y="48" width="28" height="28" rx="8" fill="#0071E3"/>
+    <text x="34" y="67" text-anchor="middle" fill="#FFFFFF" font-size="15" font-weight="700" class="font-sans">X</text>
+    <text x="58" y="61" fill="#1D1D1F" font-size="15" font-weight="700" class="font-sans">XCast</text>
+    <text x="58" y="75" fill="#6E6E73" font-size="10" class="font-sans">Apple Native Vibrancy</text>
+
+    <!-- Nav items -->
+    <rect x="14" y="98" width="162" height="34" rx="9" fill="#0071E3" fill-opacity="0.12"/>
+    <text x="34" y="119" fill="#0071E3" font-size="12.5" font-weight="600" class="font-sans">Media Capture</text>
+    <text x="34" y="152" fill="#4B5563" font-size="12.5" class="font-sans">Download Queue</text>
+    <rect x="142" y="139" width="24" height="17" rx="8.5" fill="#0071E3"/>
+    <text x="154" y="151" text-anchor="middle" fill="#FFFFFF" font-size="10" font-weight="700" class="font-mono">2</text>
+    <text x="34" y="185" fill="#4B5563" font-size="12.5" class="font-sans">Live Watchlist</text>
+    <text x="34" y="218" fill="#4B5563" font-size="12.5" class="font-sans">Settings</text>
+
+    <!-- Bottom Status & Controls -->
+    <rect x="14" y="424" width="162" height="58" rx="10" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1"/>
+    <circle cx="28" cy="442" r="4" fill="#16A34A"/>
+    <text x="38" y="446" fill="#1D1D1F" font-size="10.5" font-weight="600" class="font-sans">100% Local Ready</text>
+    <text x="24" y="464" fill="#6E6E73" font-size="9.5" class="font-mono">Companion Ext v1.2.0</text>
+
+    <rect x="14" y="494" width="92" height="28" rx="14" fill="#FFFFFF" stroke="#D1D5DB"/>
+    <text x="60" y="512" text-anchor="middle" fill="#1D1D1F" font-size="10.5" font-weight="600" class="font-sans">Light Mode</text>
+    <rect x="112" y="494" width="64" height="28" rx="14" fill="#FFFFFF" stroke="#D1D5DB"/>
+    <text x="144" y="512" text-anchor="middle" fill="#0071E3" font-size="10.5" font-weight="700" class="font-sans">中 / EN</text>
+
+    <!-- Main Workspace Header -->
+    <text x="218" y="46" fill="#1D1D1F" font-size="20" font-weight="700" class="font-sans">Media Capture</text>
+    <text x="218" y="64" fill="#6E6E73" font-size="11.5" class="font-sans">Paste any video, live broadcast, or mobile share text across 9 platforms</text>
+
+    <!-- macOS Segmented Control -->
+    <rect x="218" y="80" width="248" height="32" rx="9" fill="#F2F2F7"/>
+    <rect x="221" y="83" width="120" height="26" rx="7" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="0.8"/>
+    <text x="281" y="100" text-anchor="middle" fill="#1D1D1F" font-size="11.5" font-weight="600" class="font-sans">Single Capture</text>
+    <text x="403" y="100" text-anchor="middle" fill="#6E6E73" font-size="11.5" font-weight="500" class="font-sans">Batch Queue</text>
+
+    <!-- 9 First-Class Platform Pills -->
+    <g class="font-sans" font-size="10" font-weight="600">
+      <rect x="218" y="124" width="38" height="22" rx="11" fill="#0071E3"/>
+      <text x="237" y="139" text-anchor="middle" fill="#FFFFFF">All</text>
+
+      <rect x="262" y="124" width="32" height="22" rx="11" fill="#F3F4F6"/>
+      <text x="278" y="139" text-anchor="middle" fill="#374151">X</text>
+
+      <rect x="300" y="124" width="60" height="22" rx="11" fill="#F3F4F6"/>
+      <text x="330" y="139" text-anchor="middle" fill="#374151">YouTube</text>
+
+      <rect x="366" y="124" width="52" height="22" rx="11" fill="#F3F4F6"/>
+      <text x="392" y="139" text-anchor="middle" fill="#374151">TikTok</text>
+
+      <rect x="424" y="124" width="54" height="22" rx="11" fill="#F3F4F6"/>
+      <text x="451" y="139" text-anchor="middle" fill="#374151">Bilibili</text>
+
+      <rect x="484" y="124" width="44" height="22" rx="11" fill="#F3F4F6"/>
+      <text x="506" y="139" text-anchor="middle" fill="#374151">XHS</text>
+
+      <rect x="534" y="124" width="54" height="22" rx="11" fill="#F3F4F6"/>
+      <text x="561" y="139" text-anchor="middle" fill="#374151">Douyin</text>
+
+      <rect x="594" y="124" width="52" height="22" rx="11" fill="#F3F4F6"/>
+      <text x="620" y="139" text-anchor="middle" fill="#374151">Twitch</text>
+
+      <rect x="652" y="124" width="68" height="22" rx="11" fill="#F3F4F6"/>
+      <text x="686" y="139" text-anchor="middle" fill="#374151">IG &amp; FB</text>
+    </g>
+
+    <!-- Search / URL Input Capsule -->
+    <rect x="218" y="158" width="504" height="44" rx="22" fill="#F9FAFB" stroke="#D1D5DB" stroke-width="1"/>
+    <text x="238" y="184" fill="#374151" font-size="12" class="font-mono">https://www.youtube.com/watch?v=xcast4kdemo</text>
+    <rect x="630" y="164" width="84" height="32" rx="16" fill="#0071E3"/>
+    <text x="672" y="184" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="600" class="font-sans">Analyze</text>
+
+    <!-- Parsed Result Media Card -->
+    <rect x="218" y="218" width="504" height="296" rx="14" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1"/>
+    <!-- Thumbnail -->
+    <rect x="234" y="234" width="166" height="96" rx="10" fill="url(#thumbLight)"/>
+    <rect x="244" y="244" width="44" height="18" rx="9" fill="#000000" fill-opacity="0.55"/>
+    <text x="266" y="256" text-anchor="middle" fill="#FFFFFF" font-size="9.5" font-weight="700" class="font-mono">4K HDR</text>
+    <rect x="348" y="304" width="42" height="18" rx="6" fill="#000000" fill-opacity="0.65"/>
+    <text x="369" y="316" text-anchor="middle" fill="#FFFFFF" font-size="9.5" class="font-mono">14:28</text>
+
+    <!-- Video Metadata -->
+    <text x="416" y="254" fill="#1D1D1F" font-size="14" font-weight="700" class="font-sans">Design Systems &amp; High-Performance Video</text>
+    <text x="416" y="274" fill="#6E6E73" font-size="11.5" class="font-sans">@CreatorStudio · YouTube · Chapters + Subtitles</text>
+
+    <!-- Badges -->
+    <rect x="416" y="286" width="66" height="22" rx="11" fill="#DBEAFE"/>
+    <text x="449" y="300" text-anchor="middle" fill="#0071E3" font-size="10" font-weight="700" class="font-sans">2160p60</text>
+    <rect x="488" y="286" width="84" height="22" rx="11" fill="#DCFCE7"/>
+    <text x="530" y="300" text-anchor="middle" fill="#15803D" font-size="10" font-weight="700" class="font-sans">SponsorBlock</text>
+    <rect x="578" y="286" width="84" height="22" rx="11" fill="#FEF3C7"/>
+    <text x="620" y="300" text-anchor="middle" fill="#B45309" font-size="10" font-weight="700" class="font-sans">H.264 / MP4</text>
+
+    <!-- Format & Pro Options Row -->
+    <rect x="234" y="346" width="150" height="48" rx="10" fill="#EFF6FF" stroke="#0071E3" stroke-width="1.5"/>
+    <text x="248" y="366" fill="#0071E3" font-size="11.5" font-weight="700" class="font-sans">2160p 4K · MP4</text>
+    <text x="248" y="383" fill="#4B5563" font-size="10" class="font-mono">60fps · ~412 MB</text>
+
+    <rect x="394" y="346" width="150" height="48" rx="10" fill="#F9FAFB" stroke="#E5E7EB"/>
+    <text x="408" y="366" fill="#1D1D1F" font-size="11.5" font-weight="600" class="font-sans">1080p60 · H.264</text>
+    <text x="408" y="383" fill="#6E6E73" font-size="10" class="font-mono">QuickTime · ~128 MB</text>
+
+    <rect x="554" y="346" width="150" height="48" rx="10" fill="#F9FAFB" stroke="#E5E7EB"/>
+    <text x="568" y="366" fill="#1D1D1F" font-size="11.5" font-weight="600" class="font-sans">Audio · FLAC/MP3</text>
+    <text x="568" y="383" fill="#6E6E73" font-size="10" class="font-mono">Lossless / 320k</text>
+
+    <!-- Clip Bar -->
+    <rect x="234" y="408" width="470" height="36" rx="10" fill="#F9FAFB" stroke="#E5E7EB"/>
+    <text x="248" y="430" fill="#4B5563" font-size="11" font-weight="600" class="font-sans">Clip Range:</text>
+    <rect x="318" y="415" width="58" height="22" rx="6" fill="#FFFFFF" stroke="#D1D5DB"/>
+    <text x="347" y="430" text-anchor="middle" fill="#1D1D1F" font-size="10.5" class="font-mono">00:30</text>
+    <text x="386" y="430" fill="#6E6E73" font-size="11" class="font-sans">to</text>
+    <rect x="406" y="415" width="58" height="22" rx="6" fill="#FFFFFF" stroke="#D1D5DB"/>
+    <text x="435" y="430" text-anchor="middle" fill="#1D1D1F" font-size="10.5" class="font-mono">02:15</text>
+    <text x="488" y="430" fill="#15803D" font-size="10.5" font-weight="600" class="font-sans">+ Cover .jpg  + Chapters</text>
+
+    <!-- Primary Pill Buttons -->
+    <rect x="234" y="460" width="170" height="38" rx="19" fill="#0071E3"/>
+    <text x="319" y="483" text-anchor="middle" fill="#FFFFFF" font-size="12.5" font-weight="600" class="font-sans">Download 4K MP4</text>
+
+    <rect x="414" y="460" width="136" height="38" rx="19" fill="#F2F2F7" stroke="#D1D5DB"/>
+    <text x="482" y="483" text-anchor="middle" fill="#1D1D1F" font-size="12" font-weight="600" class="font-sans">Audio Only</text>
+
+    <rect x="560" y="460" width="144" height="38" rx="19" fill="#EFF6FF" stroke="#93C5FD"/>
+    <text x="632" y="483" text-anchor="middle" fill="#0071E3" font-size="12" font-weight="600" class="font-sans">AI Transcript</text>
+  </g>
+</svg>

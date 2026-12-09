@@ -1,0 +1,74 @@
+{
+  "manifest_version": 3,
+  "name": "XCast 伴生助手",
+  "version": "1.2.0",
+  "description": "一键将 X、YouTube、Instagram、Facebook、TikTok、Bilibili、小红书、抖音、Twitch 页面与登录态通过本地环回安全发送至 XCast 桌面端。",
+  "permissions": [
+    "activeTab",
+    "cookies",
+    "contextMenus",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://x.com/*",
+    "https://*.x.com/*",
+    "https://twitter.com/*",
+    "https://*.twitter.com/*",
+    "https://*.youtube.com/*",
+    "https://youtu.be/*",
+    "https://*.instagram.com/*",
+    "https://*.facebook.com/*",
+    "https://fb.watch/*",
+    "https://*.tiktok.com/*",
+    "https://*.bilibili.com/*",
+    "https://b23.tv/*",
+    "https://*.xiaohongshu.com/*",
+    "https://xhslink.com/*",
+    "https://*.douyin.com/*",
+    "https://*.iesdouyin.com/*",
+    "https://*.twitch.tv/*",
+    "http://127.0.0.1/*"
+  ],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "XCast 伴生助手",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://x.com/*",
+        "https://twitter.com/*",
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://music.youtube.com/*",
+        "https://www.instagram.com/*",
+        "https://www.facebook.com/*",
+        "https://m.facebook.com/*",
+        "https://www.tiktok.com/*",
+        "https://www.bilibili.com/*",
+        "https://live.bilibili.com/*",
+        "https://www.xiaohongshu.com/*",
+        "https://www.douyin.com/*",
+        "https://www.twitch.tv/*",
+        "https://clips.twitch.tv/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
