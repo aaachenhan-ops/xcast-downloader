@@ -17,9 +17,21 @@
 
 <br />
 
-![XCast macOS Light and Dark Apple Native Vibrancy Preview](docs/assets/xcast-hero-preview.svg)
+![XCast macOS Light and Dark Apple Native Vibrancy Preview](docs/assets/xcast-01-overview.png)
 
 </div>
+
+---
+
+## Visual Tour
+
+| AI Transcript Studio | 9 Platforms & Power Toolkit |
+| :---: | :---: |
+| ![AI Transcript Studio](docs/assets/xcast-02-ai-transcript.png) | ![9 Platforms and Power Toolkit](docs/assets/xcast-03-power-tools.png) |
+
+| Concurrent Queue & Live DVR Watchlist | Light & Dark Apple Native Vibrancy |
+| :---: | :---: |
+| ![Queue and Live Watchlist](docs/assets/xcast-04-queue-watchlist.png) | ![Light and Dark Overview](docs/assets/xcast-01-overview.png) |
 
 ---
 

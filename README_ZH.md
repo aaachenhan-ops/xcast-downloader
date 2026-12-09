@@ -17,9 +17,21 @@
 
 <br />
 
-![XCast macOS 浅色与深色原生毛玻璃界面预览](docs/assets/xcast-hero-preview.svg)
+![XCast macOS 浅色与深色原生毛玻璃界面预览](docs/assets/xcast-01-overview.png)
 
 </div>
+
+---
+
+## 界面与功能预览
+
+| 一键 AI 字幕文稿工作台 | 九大平台与专业媒体工具箱 |
+| :---: | :---: |
+| ![一键 AI 字幕文稿工作台](docs/assets/xcast-02-ai-transcript.png) | ![九大平台与专业媒体工具箱](docs/assets/xcast-03-power-tools.png) |
+
+| 多线程并发队列 + 主播开播监控 | Apple 原生浅色 & 深色双态 |
+| :---: | :---: |
+| ![并发队列与开播监控](docs/assets/xcast-04-queue-watchlist.png) | ![浅色与深色原生双态](docs/assets/xcast-01-overview.png) |
 
 ---
 
