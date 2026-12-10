@@ -253,7 +253,11 @@ async function renameWithRetryAsync(tmpPath: string, filePath: string): Promise<
   throw lastErr;
 }
 
-function atomicWriteJsonSync(filePath: string, data: unknown, options?: { mode?: number }): void {
+function atomicWriteJsonSync(
+  filePath: string,
+  data: unknown,
+  options?: { mode?: number; compact?: boolean }
+): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
@@ -261,8 +265,9 @@ function atomicWriteJsonSync(filePath: string, data: unknown, options?: { mode?:
     options?.mode !== undefined
       ? { encoding: 'utf8', mode: options.mode }
       : { encoding: 'utf8' };
+  const serialized = options?.compact ? JSON.stringify(data) : JSON.stringify(data, null, 2);
   try {
-    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), writeOpts);
+    fs.writeFileSync(tmpPath, serialized, writeOpts);
     if (options?.mode !== undefined) {
       try {
         fs.chmodSync(tmpPath, options.mode);
@@ -292,7 +297,8 @@ function atomicWriteJsonSync(filePath: string, data: unknown, options?: { mode?:
 async function atomicWriteJsonAsync(
   filePath: string,
   data: unknown,
-  isStillLatest?: () => boolean
+  isStillLatest?: () => boolean,
+  options?: { compact?: boolean }
 ): Promise<void> {
   if (isStillLatest && !isStillLatest()) {
     return;
@@ -304,7 +310,8 @@ async function atomicWriteJsonAsync(
     if (isStillLatest && !isStillLatest()) {
       return;
     }
-    await fs.promises.writeFile(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+    const serialized = options?.compact ? JSON.stringify(data) : JSON.stringify(data, null, 2);
+    await fs.promises.writeFile(tmpPath, serialized, 'utf8');
     if (isStillLatest && !isStillLatest()) {
       await fs.promises.unlink(tmpPath).catch(() => {});
       return;
@@ -781,6 +788,7 @@ export class AppStore {
 
   private enqueueAsyncWrite(filePath: string, getSnapshot: () => unknown): void {
     const expectedGen = this.nextWriteGen(filePath);
+    const isCompact = filePath === this.tasksPath;
     const prev = this.writeChains.get(filePath) || Promise.resolve();
     const next = prev
       .catch(() => {})
@@ -791,7 +799,8 @@ export class AppStore {
         return atomicWriteJsonAsync(
           filePath,
           getSnapshot(),
-          () => this.writeGenerations.get(filePath) === expectedGen
+          () => this.writeGenerations.get(filePath) === expectedGen,
+          { compact: isCompact }
         );
       });
     this.writeChains.set(filePath, next);
@@ -881,7 +890,7 @@ export class AppStore {
     }
     try {
       this.nextWriteGen(this.tasksPath);
-      atomicWriteJsonSync(this.tasksPath, this.tasks);
+      atomicWriteJsonSync(this.tasksPath, this.tasks, { compact: true });
       this.tasksDirty = false;
     } catch {
       // logged inside atomicWriteJsonSync

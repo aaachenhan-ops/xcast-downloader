@@ -244,16 +244,28 @@ button:disabled {
 
 .mac-glass {
   background-color: var(--bg-glass);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
   border: 1px solid var(--border-default);
   box-shadow: var(--shadow-float);
 }
 
+/* Native macOS vibrancy ('sidebar') already blurs in WindowServer hardware;
+   avoid stacking a full-height CSS backdrop-filter blur pass on top of it. */
 .mac-sidebar {
   background-color: var(--bg-sidebar);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
+/* Skip layout/paint/shadow rasterization for offscreen queue cards */
+.task-card-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 136px;
+  contain: layout style;
+}
+
+.progress-fill {
+  transform-origin: left center;
+  will-change: transform;
 }
 
 @keyframes xcast-finalizing-shimmer {

@@ -360,7 +360,7 @@ function pickDefaultFormatChoice(result: MediaInfo, preferH264: boolean): Format
   return { kind: 'auto' };
 }
 
-export const CaptureView: React.FC<CaptureViewProps> = ({
+export const CaptureView: React.FC<CaptureViewProps> = React.memo(({
   settings,
   env,
   tasks,
@@ -1545,23 +1545,14 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setMode(tab.id)}
-                className={`relative px-3.5 py-1.5 rounded-full text-[12px] font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] ${
+                className={`px-3.5 py-1.5 rounded-full text-[12px] font-medium flex items-center gap-1.5 transition-colors duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] ${
                   active
-                    ? 'text-[var(--text-primary)]'
+                    ? 'bg-[var(--bg-segmented-active)] shadow-[var(--shadow-segmented)] text-[var(--text-primary)]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                {active && (
-                  <motion.div
-                    layoutId="capture-mode-pill"
-                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                    className="absolute inset-0 rounded-full bg-[var(--bg-segmented-active)] shadow-[var(--shadow-segmented)]"
-                  />
-                )}
-                <span className={`relative z-10 ${active ? 'text-[var(--accent)]' : ''}`}>
-                  {tab.icon}
-                </span>
-                <span className="relative z-10">{tab.label}</span>
+                <span className={active ? 'text-[var(--accent)]' : ''}>{tab.icon}</span>
+                <span>{tab.label}</span>
               </button>
             );
           })}
@@ -2115,15 +2106,15 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                               {t('正在直播', 'LIVE')}
                             </span>
                           ) : mediaInfo.isAudioOnlySource ? (
-                            <span className="px-2.5 py-0.5 rounded-full bg-black/70 border border-white/20 text-white text-[11px] font-medium backdrop-blur-md">
+                            <span className="px-2.5 py-0.5 rounded-full bg-black/75 border border-white/15 text-white text-[11px] font-medium">
                               {t('纯音频源', 'Audio Only')}
                             </span>
                           ) : mediaInfo.wasLive ? (
-                            <span className="px-2.5 py-0.5 rounded-full bg-black/70 border border-white/20 text-white text-[11px] font-medium backdrop-blur-md">
+                            <span className="px-2.5 py-0.5 rounded-full bg-black/75 border border-white/15 text-white text-[11px] font-medium">
                               {t('直播回放', 'Live Replay')}
                             </span>
                           ) : (
-                            <span className="px-2.5 py-0.5 rounded-full bg-black/70 border border-white/20 text-white text-[11px] font-medium backdrop-blur-md">
+                            <span className="px-2.5 py-0.5 rounded-full bg-black/75 border border-white/15 text-white text-[11px] font-medium">
                               {t('在线视频', 'Video')}
                             </span>
                           )}
@@ -2133,7 +2124,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                         {mediaInfo.duration !== undefined &&
                           mediaInfo.duration > 0 &&
                           !mediaInfo.isLive && (
-                            <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/75 text-white font-mono-tabular text-[11.5px] border border-white/20 backdrop-blur-sm">
+                            <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/80 text-white font-mono-tabular text-[11.5px] border border-white/15">
                               {formatDuration(mediaInfo.duration, lang)}
                             </div>
                           )}
@@ -3166,4 +3157,4 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
       </div>
     </div>
   );
-};
+});

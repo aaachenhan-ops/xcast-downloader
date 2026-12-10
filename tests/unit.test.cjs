@@ -466,6 +466,9 @@ It&#x27;s &#34;quoted&#34; &mdash; right&#8217;s &hellip;
   assert(mapYtdlpError('Sign in to confirm you are not a bot').includes('Cookie'));
   assert(mapYtdlpError('HTTP Error 429: Too Many Requests').includes('429'));
   assert(mapYtdlpError('No space left on device').includes('空间'));
+  assert(
+    mapYtdlpError('ERROR: Postprocessing: Error opening input files: Operation timed out').includes('云盘')
+  );
 
   // retryAllInterrupted must retry failed & interrupted tasks, NEVER manually canceled or manually paused tasks
   const retryDir = path.join(tmpRoot, 'retry-semantics');

@@ -82,7 +82,7 @@ const DISK_THRESHOLD_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 10240, label: '10 GB' },
 ];
 
-export const SettingsView: React.FC<SettingsViewProps> = ({
+export const SettingsView: React.FC<SettingsViewProps> = React.memo(({
   settings,
   env,
   ytdlpUpgradeEvent,
@@ -2441,4 +2441,4 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
     </div>
   );
-};
+});

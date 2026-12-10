@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   FolderOpen,
@@ -171,7 +171,10 @@ function diagnoseTaskError(error: string | undefined, lang: AppLanguage): ErrorD
   };
 }
 
-const TaskThumbnail: React.FC<{ src?: string; audioOnly?: boolean }> = ({ src, audioOnly }) => {
+const INITIAL_VISIBLE_TASKS = 30;
+const VISIBLE_TASKS_STEP = 40;
+
+const TaskThumbnail: React.FC<{ src?: string; audioOnly?: boolean }> = React.memo(({ src, audioOnly }) => {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -184,6 +187,8 @@ const TaskThumbnail: React.FC<{ src?: string; audioOnly?: boolean }> = ({ src, a
         <img
           src={src}
           alt=""
+          loading="lazy"
+          decoding="async"
           onError={() => setFailed(true)}
           className="w-full h-full object-cover"
         />
@@ -194,13 +199,13 @@ const TaskThumbnail: React.FC<{ src?: string; audioOnly?: boolean }> = ({ src, a
       )}
     </div>
   );
-};
+});
 
 const TaskLogDrawer: React.FC<{
   logs: string[];
   isActive: boolean;
   onCopyLogs: () => void;
-}> = ({ logs, isActive, onCopyLogs }) => {
+}> = React.memo(({ logs, isActive, onCopyLogs }) => {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -215,7 +220,7 @@ const TaskLogDrawer: React.FC<{
       initial={{ opacity: 0, height: 0 }}
       animate={{ opacity: 1, height: 'auto' }}
       exit={{ opacity: 0, height: 0 }}
-      transition={{ duration: 0.16 }}
+      transition={{ duration: 0.14 }}
       className="overflow-hidden"
     >
       <div className="bg-[var(--bg-subtle)] border border-[var(--border-subtle)] rounded-lg overflow-hidden">
@@ -250,9 +255,380 @@ const TaskLogDrawer: React.FC<{
       </div>
     </motion.div>
   );
-};
+});
 
-export const QueueView: React.FC<QueueViewProps> = ({
+interface TaskCardProps {
+  task: DownloadTask;
+  lang: AppLanguage;
+  now: number;
+  showLogs: boolean;
+  onStopAndSave: (taskId: string) => void;
+  onPause: (taskId: string) => void;
+  onResume: (taskId: string) => void;
+  onConfirmCancel: (task: DownloadTask) => void;
+  onRetry: (taskId: string) => void;
+  onOpenFile: (filePath: string) => void;
+  onRevealInFinder: (filePath: string) => void;
+  onCopyUrl: (url: string) => void;
+  onCopyLogs: (logs: string[]) => void;
+  onToggleLogs: (taskId: string) => void;
+  onOpenLogs: (taskId: string) => void;
+  onConfirmDelete: (task: DownloadTask) => void;
+  onGoSettings: () => void;
+}
+
+const TaskCard: React.FC<TaskCardProps> = React.memo(
+  ({
+    task,
+    lang,
+    now,
+    showLogs,
+    onStopAndSave,
+    onPause,
+    onResume,
+    onConfirmCancel,
+    onRetry,
+    onOpenFile,
+    onRevealInFinder,
+    onCopyUrl,
+    onCopyLogs,
+    onToggleLogs,
+    onOpenLogs,
+    onConfirmDelete,
+    onGoSettings,
+  }) => {
+    const t = useCallback((zh: string, en: string) => (lang === 'en' ? en : zh), [lang]);
+    const badge = getStatusBadge(task.status, lang);
+    const isRecording = task.status === 'recording';
+    const isDownloading = task.status === 'downloading';
+    const isFinalizing = task.status === 'finalizing';
+    const isQueued = task.status === 'queued';
+    const isPaused = task.status === 'paused';
+    const isLiveActive = isDownloading || isRecording || isFinalizing;
+    const showProgressTrack = isDownloading || isFinalizing || isQueued || isPaused;
+    const canDelete = !isLiveActive && !isQueued;
+    const diagnosis = task.status === 'failed' ? diagnoseTaskError(task.error, lang) : null;
+    const platformTag = detectPlatformTag(task.url, lang);
+    const progressRatio = Math.min(1, Math.max(0, (task.progress || 0) / 100));
+
+    return (
+      <div className="mac-card task-card-item p-4 space-y-3">
+        {/* Two-tier responsive card for 920px+ */}
+        <div className="flex items-start gap-3.5">
+          <TaskThumbnail src={task.thumbnail} audioOnly={task.audioOnly} />
+
+          <div className="flex-1 min-w-0 space-y-2">
+            {/* Tier 1: Status + Title + Primary CTA */}
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium border flex items-center gap-1.5 leading-tight ${badge.cls}`}
+                  >
+                    {isRecording && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--live)] animate-pulse" />
+                    )}
+                    {badge.label}
+                  </span>
+                  <span className="text-[11px] text-[var(--accent)] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)]">
+                    {platformTag}
+                  </span>
+                  <span className="text-[11px] text-[var(--text-secondary)] px-1.5 py-0.5 rounded bg-[var(--bg-control)]">
+                    {task.formatLabel}
+                  </span>
+                  {(task.clipStart || task.clipEnd) && (
+                    <span className="text-[11px] text-[var(--accent)] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] flex items-center gap-1 font-mono-tabular">
+                      <Scissors size={11} />
+                      <span>
+                        {task.clipStart || '00:00'} &gt; {task.clipEnd || t('结尾', 'End')}
+                      </span>
+                    </span>
+                  )}
+                  {task.sponsorBlock && (
+                    <span className="text-[11px] text-[var(--success-text)] px-1.5 py-0.5 rounded bg-[var(--success-soft)] flex items-center gap-1">
+                      <ShieldCheck size={11} />
+                      <span>{t('去广告', 'SponsorBlock')}</span>
+                    </span>
+                  )}
+                  {task.uploader && (
+                    <span className="text-[11.5px] text-[var(--text-muted)] truncate max-w-[160px]">
+                      {task.uploader}
+                    </span>
+                  )}
+                  <span className="text-[11px] text-[var(--text-muted)] font-mono-tabular">
+                    {formatRelativeTime(task.createdAt, now, lang)}
+                  </span>
+                </div>
+
+                <div
+                  className="text-[13.5px] font-medium text-[var(--text-primary)] truncate select-text"
+                  title={task.title}
+                >
+                  {task.title}
+                </div>
+              </div>
+
+              {/* Primary CTA only on top-right */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isRecording && (
+                  <button
+                    type="button"
+                    onClick={() => onStopAndSave(task.id)}
+                    className="h-8 px-3 rounded-lg bg-[var(--live)] hover:bg-[var(--live-hover)] text-white shadow-sm text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
+                  >
+                    <StopCircle size={15} weight="fill" />
+                    <span>{t('停止并保存', 'Stop & Save')}</span>
+                  </button>
+                )}
+
+                {(isDownloading || isQueued) && (
+                  <>
+                    {!task.isLive && (
+                      <button
+                        type="button"
+                        title={t('暂停任务', 'Pause task')}
+                        onClick={() => onPause(task.id)}
+                        className="h-8 px-2.5 rounded-lg bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[var(--text-primary)] text-[12px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap"
+                      >
+                        <Pause size={13} weight="fill" />
+                        <span>{t('暂停', 'Pause')}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      title={t('取消任务', 'Cancel task')}
+                      onClick={() => onConfirmCancel(task)}
+                      className="h-8 px-2.5 rounded-lg bg-[var(--bg-control)]/70 hover:bg-[var(--danger-soft)] text-[var(--text-secondary)] hover:text-[var(--danger-text)] text-[12px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap"
+                    >
+                      <XCircle size={14} />
+                      <span>{t('取消', 'Cancel')}</span>
+                    </button>
+                  </>
+                )}
+
+                {isPaused && (
+                  <button
+                    type="button"
+                    onClick={() => onResume(task.id)}
+                    className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
+                  >
+                    <Play size={13} weight="fill" />
+                    <span>{t('继续', 'Resume')}</span>
+                  </button>
+                )}
+
+                {task.status === 'completed' && task.outputPath && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenFile(task.outputPath!)}
+                    className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
+                  >
+                    <Play size={13} weight="fill" />
+                    <span>{t('播放', 'Play')}</span>
+                  </button>
+                )}
+
+                {(task.status === 'failed' || task.status === 'canceled') && (
+                  <button
+                    type="button"
+                    onClick={() => onRetry(task.id)}
+                    className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
+                  >
+                    <ArrowClockwise size={13} weight="bold" />
+                    <span>{t('重试', 'Retry')}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Tier 2: Progress / Metrics / Error + Secondary compact icon actions */}
+            <div className="flex items-end justify-between gap-3">
+              <div className="flex-1 min-w-0 space-y-1.5">
+                {showProgressTrack && (
+                  <div className="space-y-1.5">
+                    <div className="h-1.5 w-full rounded-full bg-[var(--bg-control)] overflow-hidden">
+                      {isQueued ? (
+                        <div className="h-full w-0 rounded-full" />
+                      ) : isFinalizing ? (
+                        <div className="h-full w-full rounded-full finalizing-bar" />
+                      ) : (
+                        <div
+                          className={`h-full w-full rounded-full progress-fill transition-transform duration-200 ${
+                            isPaused ? 'bg-[var(--text-muted)]' : 'bg-[var(--accent)]'
+                          }`}
+                          style={{
+                            transform: `scaleX(${progressRatio})`,
+                          }}
+                        />
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-[11.5px] text-[var(--text-muted)] font-mono-tabular">
+                      <span>
+                        {isQueued
+                          ? t('等待并发槽位', 'Waiting for slot')
+                          : isFinalizing
+                            ? t('正在合并与封装成片...', 'Merging and remuxing...')
+                            : `${(task.progress || 0).toFixed(1)}%`}
+                      </span>
+                      {task.downloadedBytes !== undefined && task.downloadedBytes >= 0 && (
+                        <span>
+                          {formatBytes(task.downloadedBytes, lang)}
+                          {task.totalBytes ? ` / ${formatBytes(task.totalBytes, lang)}` : ''}
+                        </span>
+                      )}
+                      {task.fragmentCount !== undefined &&
+                        task.fragmentCount > 0 &&
+                        task.fragmentIndex !== undefined && (
+                          <span>
+                            {t(
+                              `片段 ${task.fragmentIndex}/${task.fragmentCount}`,
+                              `Frag ${task.fragmentIndex}/${task.fragmentCount}`
+                            )}
+                          </span>
+                        )}
+                      {isDownloading && task.speed && (
+                        <span className="text-[var(--accent)]">{task.speed}</span>
+                      )}
+                      {isDownloading && task.eta && (
+                        <span>{t(`剩余 ${task.eta}`, `ETA ${task.eta}`)}</span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {isRecording && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[12px] text-[var(--text-secondary)] font-mono-tabular">
+                    <span>
+                      {t(
+                        `已录制 ${formatDuration(task.elapsedSeconds ?? 0, lang)}`,
+                        `Recorded ${formatDuration(task.elapsedSeconds ?? 0, lang)}`
+                      )}
+                    </span>
+                    {task.downloadedBytes !== undefined && task.downloadedBytes >= 0 && (
+                      <span>
+                        {t(
+                          `已写入 ${formatBytes(task.downloadedBytes, lang)}`,
+                          `Written ${formatBytes(task.downloadedBytes, lang)}`
+                        )}
+                      </span>
+                    )}
+                    {task.speed && <span className="text-[var(--accent)]">{task.speed}</span>}
+                  </div>
+                )}
+
+                {task.status === 'completed' && (
+                  <div className="text-[11.5px] text-[var(--text-muted)] font-mono-tabular flex items-center gap-3 min-w-0">
+                    {task.totalBytes !== undefined && task.totalBytes > 0 && (
+                      <span className="shrink-0">{formatBytes(task.totalBytes, lang)}</span>
+                    )}
+                    <span
+                      className="truncate select-text text-[var(--text-secondary)]"
+                      title={task.outputPath || task.outputDir}
+                    >
+                      {task.outputPath || task.outputDir}
+                    </span>
+                  </div>
+                )}
+
+                {(task.status === 'failed' || task.status === 'canceled') && task.error && (
+                  <div className="space-y-1.5">
+                    <div className="text-[12px] text-[var(--danger-text)] leading-snug break-words select-text">
+                      {task.error}
+                    </div>
+                    {diagnosis && (
+                      <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
+                        <Wrench size={12} className="text-[var(--text-muted)] shrink-0" />
+                        <span>{diagnosis.advice}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (diagnosis.actionKind === 'settings') {
+                              onGoSettings();
+                            } else {
+                              onOpenLogs(task.id);
+                            }
+                          }}
+                          className="text-[var(--accent)] hover:opacity-80 font-medium whitespace-nowrap"
+                        >
+                          {diagnosis.actionLabel}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Secondary 28px icon actions */}
+              <div className="flex items-center gap-1 shrink-0">
+                {task.status === 'completed' && (
+                  <button
+                    type="button"
+                    title={t('在文件管理器中显示', 'Reveal File')}
+                    aria-label={t('在文件管理器中显示', 'Reveal File')}
+                    onClick={() => onRevealInFinder(task.outputPath || task.outputDir)}
+                    className="w-7 h-7 rounded-md bg-[var(--bg-control)]/70 hover:bg-[var(--bg-control-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
+                  >
+                    <FolderOpen size={14} />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  title={t('复制源链接', 'Copy Source URL')}
+                  aria-label={t('复制源链接', 'Copy Source URL')}
+                  onClick={() => onCopyUrl(task.url)}
+                  className="w-7 h-7 rounded-md bg-[var(--bg-control)]/70 hover:bg-[var(--bg-control-hover)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
+                >
+                  <Copy size={14} />
+                </button>
+
+                <button
+                  type="button"
+                  title={t('查看实时日志', 'View Live Logs')}
+                  aria-label={t('查看实时日志', 'View Live Logs')}
+                  onClick={() => onToggleLogs(task.id)}
+                  className={`w-7 h-7 rounded-md border flex items-center justify-center transition-colors ${
+                    showLogs
+                      ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent)]'
+                      : 'bg-[var(--bg-control)]/70 border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <TerminalWindow size={14} />
+                </button>
+
+                {canDelete && (
+                  <button
+                    type="button"
+                    title={t('删除记录', 'Remove Entry')}
+                    aria-label={t('删除记录', 'Remove Entry')}
+                    onClick={() => onConfirmDelete(task)}
+                    className="w-7 h-7 rounded-md bg-[var(--bg-control)]/70 hover:bg-[var(--danger-soft)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--danger-text)] flex items-center justify-center transition-colors"
+                  >
+                    <Trash size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Expandable terminal logs */}
+        <AnimatePresence initial={false}>
+          {showLogs && (
+            <TaskLogDrawer
+              logs={task.logs}
+              isActive={isLiveActive}
+              onCopyLogs={() => onCopyLogs(task.logs)}
+            />
+          )}
+        </AnimatePresence>
+      </div>
+    );
+  }
+);
+
+export const QueueView: React.FC<QueueViewProps> = React.memo(({
   tasks,
   searchInputRef,
   onStopAndSave,
@@ -275,6 +651,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
   const [platformFilter, setPlatformFilter] = useState<PlatformId>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_TASKS);
   const [now, setNow] = useState(() => Date.now());
 
   const platformFilterLabels = useMemo<Array<{ id: Exclude<PlatformId, 'all'>; label: string }>>(
@@ -410,114 +787,156 @@ export const QueueView: React.FC<QueueViewProps> = ({
     });
   }, [tasks, filter, platformFilter, searchQuery]);
 
-  const toggleLogs = (id: string) => {
-    setExpandedLogs((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
+  useEffect(() => {
+    setVisibleLimit(INITIAL_VISIBLE_TASKS);
+  }, [filter, platformFilter, searchQuery]);
 
-  const handleOpenFile = async (filePath: string) => {
-    try {
-      const errMsg = await window.xcast.openFile(filePath);
-      if (errMsg) {
+  const visibleTasks = useMemo(
+    () => filteredTasks.slice(0, visibleLimit),
+    [filteredTasks, visibleLimit]
+  );
+
+  const toggleLogs = useCallback((id: string) => {
+    setExpandedLogs((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
+
+  const openLogs = useCallback((id: string) => {
+    setExpandedLogs((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+  }, []);
+
+  const handleOpenFile = useCallback(
+    async (filePath: string) => {
+      try {
+        const errMsg = await window.xcast.openFile(filePath);
+        if (errMsg) {
+          onToast({
+            tone: 'error',
+            title: t('无法打开文件', 'Unable to open file'),
+            description: errMsg,
+          });
+        }
+      } catch (err: unknown) {
         onToast({
           tone: 'error',
           title: t('无法打开文件', 'Unable to open file'),
-          description: errMsg,
+          description: cleanIpcError(err, lang),
         });
       }
-    } catch (err: unknown) {
-      onToast({
-        tone: 'error',
-        title: t('无法打开文件', 'Unable to open file'),
-        description: cleanIpcError(err, lang),
-      });
-    }
-  };
+    },
+    [lang, onToast, t]
+  );
 
-  const handleRevealInFinder = async (filePath: string) => {
-    try {
-      await window.xcast.revealInFinder(filePath);
-    } catch (err: unknown) {
-      onToast({
-        tone: 'error',
-        title: t('定位文件失败', 'Failed to reveal file'),
-        description: cleanIpcError(err, lang),
-      });
-    }
-  };
+  const handleRevealInFinder = useCallback(
+    async (filePath: string) => {
+      try {
+        await window.xcast.revealInFinder(filePath);
+      } catch (err: unknown) {
+        onToast({
+          tone: 'error',
+          title: t('定位文件失败', 'Failed to reveal file'),
+          description: cleanIpcError(err, lang),
+        });
+      }
+    },
+    [lang, onToast, t]
+  );
 
-  const handleCopyText = async (text: string, label: string) => {
-    const ok = await copyToClipboard(text);
-    onToast({
-      tone: ok ? 'success' : 'error',
-      title: ok
-        ? t(`已复制${label}`, `Copied ${label}`)
-        : t(`复制${label}失败`, `Failed to copy ${label}`),
-    });
-  };
-
-  const handleConfirmCancel = async (task: DownloadTask) => {
-    const res = await onConfirm({
-      title: t('取消当前任务？', 'Cancel this task?'),
-      description: t(
-        `将中止「${task.title}」的下载并清理临时分片，之后仍可在列表中点击重试。`,
-        `This stops "${task.title}" and cleans up partial segments. You can still retry it later from the queue.`
-      ),
-      confirmLabel: t('确认取消', 'Cancel Task'),
-      tone: 'danger',
-    });
-    if (!res.confirmed) return;
-    try {
-      await onCancel(task.id);
-      onToast({ tone: 'info', title: t('任务已取消', 'Task canceled') });
-    } catch (err: unknown) {
+  const handleCopyText = useCallback(
+    async (text: string, label: string) => {
+      const ok = await copyToClipboard(text);
       onToast({
-        tone: 'error',
-        title: t('取消任务失败', 'Failed to cancel task'),
-        description: cleanIpcError(err, lang),
+        tone: ok ? 'success' : 'error',
+        title: ok
+          ? t(`已复制${label}`, `Copied ${label}`)
+          : t(`复制${label}失败`, `Failed to copy ${label}`),
       });
-    }
-  };
+    },
+    [onToast, t]
+  );
 
-  const handleConfirmDelete = async (task: DownloadTask) => {
-    const canTrashFile = task.status === 'completed' && Boolean(task.outputPath);
-    const res = await onConfirm({
-      title: t('移除任务记录？', 'Remove task entry?'),
-      description: canTrashFile
-        ? t(
-            `默认仅移除「${task.title}」的列表记录，保留本地视频文件。如需同时清理磁盘文件，请勾选下方选项。`,
-            `Removes "${task.title}" from the list while keeping your local media file. Check below to also move the file to Trash.`
-          )
-        : t(
-            `将移除「${task.title}」的历史记录，此操作不删除已保存的本地文件。`,
-            `Removes "${task.title}" from history without deleting any local files.`
-          ),
-      confirmLabel: t('移除记录', 'Remove'),
-      tone: 'danger',
-      checkboxLabel: canTrashFile
-        ? t('同时将本地文件移至废纸篓', 'Also move local file to Trash')
-        : undefined,
-      checkboxDefaultChecked: false,
-    });
-    if (!res.confirmed) return;
-    try {
-      await onDelete(task.id, canTrashFile ? res.checkboxChecked : false);
-      onToast({
-        tone: 'info',
-        title:
-          canTrashFile && res.checkboxChecked
-            ? t('已移除记录并将文件移至废纸篓', 'Removed entry and moved file to Trash')
-            : t('已移除任务记录', 'Task entry removed'),
-      });
-    } catch (err: unknown) {
-      onToast({
-        tone: 'error',
-        title: t('移除记录失败', 'Failed to remove entry'),
-        description: cleanIpcError(err, lang),
-      });
-    }
-  };
+  const handleCopyUrl = useCallback(
+    (url: string) => {
+      void handleCopyText(url, t('源链接', 'source URL'));
+    },
+    [handleCopyText, t]
+  );
 
-  const handleConfirmClearFinished = async () => {
+  const handleCopyLogs = useCallback(
+    (logs: string[]) => {
+      void handleCopyText(logs.join('\n'), t('任务日志', 'task logs'));
+    },
+    [handleCopyText, t]
+  );
+
+  const handleConfirmCancel = useCallback(
+    async (task: DownloadTask) => {
+      const res = await onConfirm({
+        title: t('取消当前任务？', 'Cancel this task?'),
+        description: t(
+          `将中止「${task.title}」的下载并清理临时分片，之后仍可在列表中点击重试。`,
+          `This stops "${task.title}" and cleans up partial segments. You can still retry it later from the queue.`
+        ),
+        confirmLabel: t('确认取消', 'Cancel Task'),
+        tone: 'danger',
+      });
+      if (!res.confirmed) return;
+      try {
+        await onCancel(task.id);
+        onToast({ tone: 'info', title: t('任务已取消', 'Task canceled') });
+      } catch (err: unknown) {
+        onToast({
+          tone: 'error',
+          title: t('取消任务失败', 'Failed to cancel task'),
+          description: cleanIpcError(err, lang),
+        });
+      }
+    },
+    [lang, onCancel, onConfirm, onToast, t]
+  );
+
+  const handleConfirmDelete = useCallback(
+    async (task: DownloadTask) => {
+      const canTrashFile = task.status === 'completed' && Boolean(task.outputPath);
+      const res = await onConfirm({
+        title: t('移除任务记录？', 'Remove task entry?'),
+        description: canTrashFile
+          ? t(
+              `默认仅移除「${task.title}」的列表记录，保留本地视频文件。如需同时清理磁盘文件，请勾选下方选项。`,
+              `Removes "${task.title}" from the list while keeping your local media file. Check below to also move the file to Trash.`
+            )
+          : t(
+              `将移除「${task.title}」的历史记录，此操作不删除已保存的本地文件。`,
+              `Removes "${task.title}" from history without deleting any local files.`
+            ),
+        confirmLabel: t('移除记录', 'Remove'),
+        tone: 'danger',
+        checkboxLabel: canTrashFile
+          ? t('同时将本地文件移至废纸篓', 'Also move local file to Trash')
+          : undefined,
+        checkboxDefaultChecked: false,
+      });
+      if (!res.confirmed) return;
+      try {
+        await onDelete(task.id, canTrashFile ? res.checkboxChecked : false);
+        onToast({
+          tone: 'info',
+          title:
+            canTrashFile && res.checkboxChecked
+              ? t('已移除记录并将文件移至废纸篓', 'Removed entry and moved file to Trash')
+              : t('已移除任务记录', 'Task entry removed'),
+        });
+      } catch (err: unknown) {
+        onToast({
+          tone: 'error',
+          title: t('移除记录失败', 'Failed to remove entry'),
+          description: cleanIpcError(err, lang),
+        });
+      }
+    },
+    [lang, onConfirm, onDelete, onToast, t]
+  );
+
+  const handleConfirmClearFinished = useCallback(async () => {
     const res = await onConfirm({
       title: t(`清理 ${counts.finished} 条已结束记录？`, `Clear ${counts.finished} finished entries?`),
       description: t(
@@ -538,22 +957,81 @@ export const QueueView: React.FC<QueueViewProps> = ({
         description: cleanIpcError(err, lang),
       });
     }
-  };
+  }, [counts.finished, lang, onClearFinished, onConfirm, onToast, t]);
 
-  const runTaskAction = async (
-    action: () => Promise<void>,
-    errorTitle: string,
-    successTitle?: string
-  ) => {
-    try {
-      await action();
-      if (successTitle) {
-        onToast({ tone: 'info', title: successTitle });
+  const runTaskAction = useCallback(
+    async (action: () => Promise<void>, errorTitle: string, successTitle?: string) => {
+      try {
+        await action();
+        if (successTitle) {
+          onToast({ tone: 'info', title: successTitle });
+        }
+      } catch (err: unknown) {
+        onToast({ tone: 'error', title: errorTitle, description: cleanIpcError(err, lang) });
       }
-    } catch (err: unknown) {
-      onToast({ tone: 'error', title: errorTitle, description: cleanIpcError(err, lang) });
-    }
-  };
+    },
+    [lang, onToast]
+  );
+
+  const handleCardStopAndSave = useCallback(
+    (taskId: string) => {
+      void runTaskAction(
+        () => onStopAndSave(taskId),
+        t('停止录制失败', 'Failed to stop recording'),
+        t('正在安全封装录像，请稍候', 'Safely finalizing recording, please wait')
+      );
+    },
+    [onStopAndSave, runTaskAction, t]
+  );
+
+  const handleCardPause = useCallback(
+    (taskId: string) => {
+      void runTaskAction(() => onPause(taskId), t('暂停任务失败', 'Failed to pause task'));
+    },
+    [onPause, runTaskAction, t]
+  );
+
+  const handleCardResume = useCallback(
+    (taskId: string) => {
+      void runTaskAction(() => onResume(taskId), t('恢复任务失败', 'Failed to resume task'));
+    },
+    [onResume, runTaskAction, t]
+  );
+
+  const handleCardRetry = useCallback(
+    (taskId: string) => {
+      void runTaskAction(() => onRetry(taskId), t('重试任务失败', 'Failed to retry task'));
+    },
+    [onRetry, runTaskAction, t]
+  );
+
+  const handleCardConfirmCancel = useCallback(
+    (task: DownloadTask) => {
+      void handleConfirmCancel(task);
+    },
+    [handleConfirmCancel]
+  );
+
+  const handleCardConfirmDelete = useCallback(
+    (task: DownloadTask) => {
+      void handleConfirmDelete(task);
+    },
+    [handleConfirmDelete]
+  );
+
+  const handleCardOpenFile = useCallback(
+    (filePath: string) => {
+      void handleOpenFile(filePath);
+    },
+    [handleOpenFile]
+  );
+
+  const handleCardRevealInFinder = useCallback(
+    (filePath: string) => {
+      void handleRevealInFinder(filePath);
+    },
+    [handleRevealInFinder]
+  );
 
   const handleRetryAll = async () => {
     try {
@@ -667,23 +1145,15 @@ export const QueueView: React.FC<QueueViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setFilter(tab.id)}
-                className={`relative px-3 py-1.5 rounded-full text-[12px] font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] ${
-                  active ? 'text-white' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                className={`px-3 py-1.5 rounded-full text-[12px] font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] ${
+                  active
+                    ? 'bg-[var(--accent)] text-white shadow-xs'
+                    : 'bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                {active && (
-                  <motion.div
-                    layoutId="queue-filter-pill"
-                    transition={{ type: 'spring', stiffness: 450, damping: 35 }}
-                    className="absolute inset-0 rounded-full bg-[var(--accent)]"
-                  />
-                )}
-                {!active && (
-                  <div className="absolute inset-0 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)]" />
-                )}
-                <span className="relative z-10">{tab.label}</span>
+                <span>{tab.label}</span>
                 <span
-                  className={`relative z-10 font-mono-tabular text-[11px] ${
+                  className={`font-mono-tabular text-[11px] ${
                     active ? 'text-white/85' : 'text-[var(--text-muted)]'
                   }`}
                 >
@@ -805,373 +1275,54 @@ export const QueueView: React.FC<QueueViewProps> = ({
             </div>
           </div>
         ) : (
-          filteredTasks.map((task) => {
-            const badge = getStatusBadge(task.status, lang);
-            const showLogs = Boolean(expandedLogs[task.id]);
-            const isRecording = task.status === 'recording';
-            const isDownloading = task.status === 'downloading';
-            const isFinalizing = task.status === 'finalizing';
-            const isQueued = task.status === 'queued';
-            const isPaused = task.status === 'paused';
-            const isLiveActive = isDownloading || isRecording || isFinalizing;
-            const showProgressTrack = isDownloading || isFinalizing || isQueued || isPaused;
-            const canDelete = !isLiveActive && !isQueued;
-            const diagnosis =
-              task.status === 'failed' ? diagnoseTaskError(task.error, lang) : null;
-            const platformTag = detectPlatformTag(task.url, lang);
-
-            return (
-              <motion.div
+          <>
+            {visibleTasks.map((task) => (
+              <TaskCard
                 key={task.id}
-                layout="position"
-                className="mac-card p-4 space-y-3"
-              >
-                {/* Two-tier responsive card for 920px+ */}
-                <div className="flex items-start gap-3.5">
-                  <TaskThumbnail src={task.thumbnail} audioOnly={task.audioOnly} />
+                task={task}
+                lang={lang}
+                now={now}
+                showLogs={Boolean(expandedLogs[task.id])}
+                onStopAndSave={handleCardStopAndSave}
+                onPause={handleCardPause}
+                onResume={handleCardResume}
+                onConfirmCancel={handleCardConfirmCancel}
+                onRetry={handleCardRetry}
+                onOpenFile={handleCardOpenFile}
+                onRevealInFinder={handleCardRevealInFinder}
+                onCopyUrl={handleCopyUrl}
+                onCopyLogs={handleCopyLogs}
+                onToggleLogs={toggleLogs}
+                onOpenLogs={openLogs}
+                onConfirmDelete={handleCardConfirmDelete}
+                onGoSettings={onGoSettings}
+              />
+            ))}
 
-                  <div className="flex-1 min-w-0 space-y-2">
-                    {/* Tier 1: Status + Title + Primary CTA */}
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[11px] font-medium border flex items-center gap-1.5 leading-tight ${badge.cls}`}
-                          >
-                            {isRecording && (
-                              <span className="w-1.5 h-1.5 rounded-full bg-[var(--live)] animate-pulse" />
-                            )}
-                            {badge.label}
-                          </span>
-                          <span className="text-[11px] text-[var(--accent)] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)]">
-                            {platformTag}
-                          </span>
-                          <span className="text-[11px] text-[var(--text-secondary)] px-1.5 py-0.5 rounded bg-[var(--bg-control)]">
-                            {task.formatLabel}
-                          </span>
-                          {(task.clipStart || task.clipEnd) && (
-                            <span className="text-[11px] text-[var(--accent)] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] flex items-center gap-1 font-mono-tabular">
-                              <Scissors size={11} />
-                              <span>
-                                {task.clipStart || '00:00'} &gt;{' '}
-                                {task.clipEnd || t('结尾', 'End')}
-                              </span>
-                            </span>
-                          )}
-                          {task.sponsorBlock && (
-                            <span className="text-[11px] text-[var(--success-text)] px-1.5 py-0.5 rounded bg-[var(--success-soft)] flex items-center gap-1">
-                              <ShieldCheck size={11} />
-                              <span>{t('去广告', 'SponsorBlock')}</span>
-                            </span>
-                          )}
-                          {task.uploader && (
-                            <span className="text-[11.5px] text-[var(--text-muted)] truncate max-w-[160px]">
-                              {task.uploader}
-                            </span>
-                          )}
-                          <span className="text-[11px] text-[var(--text-muted)] font-mono-tabular">
-                            {formatRelativeTime(task.createdAt, now, lang)}
-                          </span>
-                        </div>
-
-                        <div
-                          className="text-[13.5px] font-medium text-[var(--text-primary)] truncate select-text"
-                          title={task.title}
-                        >
-                          {task.title}
-                        </div>
-                      </div>
-
-                      {/* Primary CTA only on top-right */}
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {isRecording && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void runTaskAction(
-                                () => onStopAndSave(task.id),
-                                t('停止录制失败', 'Failed to stop recording'),
-                                t(
-                                  '正在安全封装录像，请稍候',
-                                  'Safely finalizing recording, please wait'
-                                )
-                              )
-                            }
-                            className="h-8 px-3 rounded-lg bg-[var(--live)] hover:bg-[var(--live-hover)] text-white shadow-sm text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
-                          >
-                            <StopCircle size={15} weight="fill" />
-                            <span>{t('停止并保存', 'Stop & Save')}</span>
-                          </button>
-                        )}
-
-                        {(isDownloading || isQueued) && (
-                          <>
-                            {!task.isLive && (
-                              <button
-                                type="button"
-                                title={t('暂停任务', 'Pause task')}
-                                onClick={() =>
-                                  void runTaskAction(
-                                    () => onPause(task.id),
-                                    t('暂停任务失败', 'Failed to pause task')
-                                  )
-                                }
-                                className="h-8 px-2.5 rounded-lg bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[var(--text-primary)] text-[12px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap"
-                              >
-                                <Pause size={13} weight="fill" />
-                                <span>{t('暂停', 'Pause')}</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              title={t('取消任务', 'Cancel task')}
-                              onClick={() => void handleConfirmCancel(task)}
-                              className="h-8 px-2.5 rounded-lg bg-[var(--bg-control)]/70 hover:bg-[var(--danger-soft)] text-[var(--text-secondary)] hover:text-[var(--danger-text)] text-[12px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap"
-                            >
-                              <XCircle size={14} />
-                              <span>{t('取消', 'Cancel')}</span>
-                            </button>
-                          </>
-                        )}
-
-                        {isPaused && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void runTaskAction(
-                                () => onResume(task.id),
-                                t('恢复任务失败', 'Failed to resume task')
-                              )
-                            }
-                            className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
-                          >
-                            <Play size={13} weight="fill" />
-                            <span>{t('继续', 'Resume')}</span>
-                          </button>
-                        )}
-
-                        {task.status === 'completed' && task.outputPath && (
-                          <button
-                            type="button"
-                            onClick={() => void handleOpenFile(task.outputPath!)}
-                            className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
-                          >
-                            <Play size={13} weight="fill" />
-                            <span>{t('播放', 'Play')}</span>
-                          </button>
-                        )}
-
-                        {(task.status === 'failed' || task.status === 'canceled') && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void runTaskAction(
-                                () => onRetry(task.id),
-                                t('重试任务失败', 'Failed to retry task')
-                              )
-                            }
-                            className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] shadow-[var(--shadow-accent)] text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap active:scale-[0.98]"
-                          >
-                            <ArrowClockwise size={13} weight="bold" />
-                            <span>{t('重试', 'Retry')}</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Tier 2: Progress / Metrics / Error + Secondary compact icon actions */}
-                    <div className="flex items-end justify-between gap-3">
-                      <div className="flex-1 min-w-0 space-y-1.5">
-                        {showProgressTrack && (
-                          <div className="space-y-1.5">
-                            <div className="h-1.5 w-full rounded-full bg-[var(--bg-control)] overflow-hidden">
-                              {isQueued ? (
-                                <div className="h-full w-0 rounded-full" />
-                              ) : isFinalizing ? (
-                                <div className="h-full w-full rounded-full finalizing-bar" />
-                              ) : (
-                                <div
-                                  className={`h-full rounded-full transition-all duration-200 ${
-                                    isPaused ? 'bg-[var(--text-muted)]' : 'bg-[var(--accent)]'
-                                  }`}
-                                  style={{
-                                    width: `${Math.min(100, Math.max(0, task.progress || 0))}%`,
-                                  }}
-                                />
-                              )}
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-[11.5px] text-[var(--text-muted)] font-mono-tabular">
-                              <span>
-                                {isQueued
-                                  ? t('等待并发槽位', 'Waiting for slot')
-                                  : isFinalizing
-                                    ? t('正在合并与封装成片...', 'Merging and remuxing...')
-                                    : `${(task.progress || 0).toFixed(1)}%`}
-                              </span>
-                              {task.downloadedBytes !== undefined && task.downloadedBytes >= 0 && (
-                                <span>
-                                  {formatBytes(task.downloadedBytes, lang)}
-                                  {task.totalBytes ? ` / ${formatBytes(task.totalBytes, lang)}` : ''}
-                                </span>
-                              )}
-                              {task.fragmentCount !== undefined &&
-                                task.fragmentCount > 0 &&
-                                task.fragmentIndex !== undefined && (
-                                  <span>
-                                    {t(
-                                      `片段 ${task.fragmentIndex}/${task.fragmentCount}`,
-                                      `Frag ${task.fragmentIndex}/${task.fragmentCount}`
-                                    )}
-                                  </span>
-                                )}
-                              {isDownloading && task.speed && (
-                                <span className="text-[var(--accent)]">{task.speed}</span>
-                              )}
-                              {isDownloading && task.eta && (
-                                <span>{t(`剩余 ${task.eta}`, `ETA ${task.eta}`)}</span>
-                              )}
-                            </div>
-                          </div>
-                        )}
-
-                        {isRecording && (
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[12px] text-[var(--text-secondary)] font-mono-tabular">
-                            <span>
-                              {t(
-                                `已录制 ${formatDuration(task.elapsedSeconds ?? 0, lang)}`,
-                                `Recorded ${formatDuration(task.elapsedSeconds ?? 0, lang)}`
-                              )}
-                            </span>
-                            {task.downloadedBytes !== undefined && task.downloadedBytes >= 0 && (
-                              <span>
-                                {t(
-                                  `已写入 ${formatBytes(task.downloadedBytes, lang)}`,
-                                  `Written ${formatBytes(task.downloadedBytes, lang)}`
-                                )}
-                              </span>
-                            )}
-                            {task.speed && <span className="text-[var(--accent)]">{task.speed}</span>}
-                          </div>
-                        )}
-
-                        {task.status === 'completed' && (
-                          <div className="text-[11.5px] text-[var(--text-muted)] font-mono-tabular flex items-center gap-3 min-w-0">
-                            {task.totalBytes !== undefined && task.totalBytes > 0 && (
-                              <span className="shrink-0">{formatBytes(task.totalBytes, lang)}</span>
-                            )}
-                            <span
-                              className="truncate select-text text-[var(--text-secondary)]"
-                              title={task.outputPath || task.outputDir}
-                            >
-                              {task.outputPath || task.outputDir}
-                            </span>
-                          </div>
-                        )}
-
-                        {(task.status === 'failed' || task.status === 'canceled') && task.error && (
-                          <div className="space-y-1.5">
-                            <div className="text-[12px] text-[var(--danger-text)] leading-snug break-words select-text">
-                              {task.error}
-                            </div>
-                            {diagnosis && (
-                              <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
-                                <Wrench size={12} className="text-[var(--text-muted)] shrink-0" />
-                                <span>{diagnosis.advice}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (diagnosis.actionKind === 'settings') {
-                                      onGoSettings();
-                                    } else {
-                                      setExpandedLogs((prev) => ({ ...prev, [task.id]: true }));
-                                    }
-                                  }}
-                                  className="text-[var(--accent)] hover:opacity-80 font-medium whitespace-nowrap"
-                                >
-                                  {diagnosis.actionLabel}
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Secondary 28px icon actions */}
-                      <div className="flex items-center gap-1 shrink-0">
-                        {task.status === 'completed' && (
-                          <button
-                            type="button"
-                            title={t('在文件管理器中显示', 'Reveal File')}
-                            aria-label={t('在文件管理器中显示', 'Reveal File')}
-                            onClick={() =>
-                              void handleRevealInFinder(task.outputPath || task.outputDir)
-                            }
-                            className="w-7 h-7 rounded-md bg-[var(--bg-control)]/70 hover:bg-[var(--bg-control-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
-                          >
-                            <FolderOpen size={14} />
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          title={t('复制源链接', 'Copy Source URL')}
-                          aria-label={t('复制源链接', 'Copy Source URL')}
-                          onClick={() =>
-                            void handleCopyText(task.url, t('源链接', 'source URL'))
-                          }
-                          className="w-7 h-7 rounded-md bg-[var(--bg-control)]/70 hover:bg-[var(--bg-control-hover)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
-                        >
-                          <Copy size={14} />
-                        </button>
-
-                        <button
-                          type="button"
-                          title={t('查看实时日志', 'View Live Logs')}
-                          aria-label={t('查看实时日志', 'View Live Logs')}
-                          onClick={() => toggleLogs(task.id)}
-                          className={`w-7 h-7 rounded-md border flex items-center justify-center transition-colors ${
-                            showLogs
-                              ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent)]'
-                              : 'bg-[var(--bg-control)]/70 border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          <TerminalWindow size={14} />
-                        </button>
-
-                        {canDelete && (
-                          <button
-                            type="button"
-                            title={t('删除记录', 'Remove Entry')}
-                            aria-label={t('删除记录', 'Remove Entry')}
-                            onClick={() => void handleConfirmDelete(task)}
-                            className="w-7 h-7 rounded-md bg-[var(--bg-control)]/70 hover:bg-[var(--danger-soft)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--danger-text)] flex items-center justify-center transition-colors"
-                          >
-                            <Trash size={14} />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Expandable terminal logs with AnimatePresence */}
-                <AnimatePresence initial={false}>
-                  {showLogs && (
-                    <TaskLogDrawer
-                      logs={task.logs}
-                      isActive={isLiveActive}
-                      onCopyLogs={() =>
-                        void handleCopyText(task.logs.join('\n'), t('任务日志', 'task logs'))
-                      }
-                    />
+            {filteredTasks.length > visibleLimit && (
+              <div className="pt-2 pb-4 flex items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((prev) => prev + VISIBLE_TASKS_STEP)}
+                  className="px-4 py-2 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] transition-colors shadow-xs"
+                >
+                  {t(
+                    `加载更多 (剩余 ${filteredTasks.length - visibleLimit} 条)`,
+                    `Load More (${filteredTasks.length - visibleLimit} remaining)`
                   )}
-                </AnimatePresence>
-              </motion.div>
-            );
-          })
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(filteredTasks.length)}
+                  className="px-3.5 py-2 rounded-full bg-[var(--bg-control)] hover:bg-[var(--bg-control-hover)] text-[12px] font-medium text-[var(--text-secondary)] transition-colors"
+                >
+                  {t('展开全部', 'Show All')}
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>
   );
-};
+});

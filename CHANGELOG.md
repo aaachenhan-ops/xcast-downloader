@@ -2,6 +2,19 @@
 
 All notable changes to XCast will be documented in this file.
 
+## [1.0.2] - 2026-12-10
+
+Focused smoothness, UI responsiveness, and cloud-drive download reliability release.
+
+### UI Performance & Rendering Smoothness
+- **Eliminated Queue Layout Thrashing**: Removed Framer Motion `layout="position"` reflows from task cards, extracted `React.memo(TaskCard)` with stable callbacks so active progress updates only re-render the single active card, added `loading="lazy" decoding="async"` thumbnails, enabled CSS `content-visibility: auto` for offscreen cards, added progressive pagination (first 30 cards + Load More / Show All), and switched progress bars to GPU-composited `transform: scaleX(...)`.
+- **Removed macOS Double-Blur GPU Bottleneck**: Removed redundant CSS `backdrop-filter: blur(24px)` stacked over macOS native hardware `vibrancy: 'sidebar'`, switched `visualEffectState` to `'followWindow'`, removed heavy spring `layoutId` projections and per-badge thumbnail blurs, and wrapped all primary views (`Sidebar`, `CaptureView`, `QueueView`, `WatchlistView`, `SettingsView`) in `React.memo`.
+- **Decoupled Hidden `CaptureView` from Progress Ticks**: Memoized duplicate-detection task snapshots strictly on task add/remove/status transitions so 250ms download progress patches never re-render the 3,000-line `CaptureView`.
+
+### Cloud Storage Reliability & Main Process I/O
+- **Local SSD Staging + Async Cloud Transfer**: For cloud-synced folders (Google Drive, iCloud Drive, OneDrive, Dropbox), `yt-dlp` now downloads and finishes all remuxing/metadata/thumbnail post-processing 100% on local SSD before moving the final file asynchronously (`moveFileAsync`) into the cloud folder with unique-name deduplication. This prevents `ERROR: Postprocessing: Error opening input files: Operation timed out` on cloud-only placeholder files and eliminates main-process freezes during multi-GB transfers.
+- **Smoother Persistence & IPC Cadence**: Switched `tasks.json` persistence to compact JSON (halving file size and write time), tuned progress patch batching to `250ms`, and added explicit error diagnosis for cloud placeholder post-processing timeouts.
+
 ## [1.0.1] - 2026-12-09
 
 Comprehensive quality, security, and cross-platform stability release based on a full codebase audit across the Electron main process, core media engine, renderer UI, companion extension, and test suites.

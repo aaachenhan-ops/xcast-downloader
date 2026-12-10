@@ -1,5 +1,4 @@
 import React, { useMemo } from 'react';
-import { motion } from 'motion/react';
 import {
   Broadcast,
   Queue,
@@ -43,7 +42,7 @@ interface SidebarProps {
   onToggleLanguage: () => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   activeTab,
   onSelectTab,
   tasks,
@@ -277,25 +276,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {navItems.map((item) => {
           const isActive = activeTab === item.id;
           return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectTab(item.id)}
-              className={`app-no-drag group relative w-full flex items-center justify-between px-3 py-2.5 rounded-[11px] text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] ${
-                isActive
-                  ? 'text-white'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-control)]'
-              }`}
-            >
-              {isActive && (
-                <motion.div
-                  layoutId="sidebar-active-pill"
-                  transition={{ type: 'spring', stiffness: 440, damping: 34 }}
-                  className="absolute inset-0 rounded-[11px] bg-[var(--accent)] shadow-[var(--shadow-accent)]"
-                />
-              )}
-
-              <span className="relative z-10 flex items-center gap-2.5 whitespace-nowrap min-w-0">
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectTab(item.id)}
+                className={`app-no-drag group relative w-full flex items-center justify-between px-3 py-2.5 rounded-[11px] text-[13px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] ${
+                  isActive
+                    ? 'bg-[var(--accent)] text-white shadow-[var(--shadow-accent)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-control)]'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 whitespace-nowrap min-w-0">
                 <span
                   className={
                     isActive
@@ -496,4 +487,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
     </aside>
   );
-};
+});

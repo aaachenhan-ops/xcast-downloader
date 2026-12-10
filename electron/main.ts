@@ -880,7 +880,7 @@ function createWindow(): void {
       process.platform === 'darwin' ? '#00000000' : isDarkWin ? '#1C1E23' : '#F4F6F9',
     autoHideMenuBar: process.platform !== 'darwin',
     vibrancy: process.platform === 'darwin' ? 'sidebar' : undefined,
-    visualEffectState: process.platform === 'darwin' ? 'active' : undefined,
+    visualEffectState: process.platform === 'darwin' ? 'followWindow' : undefined,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: process.platform === 'darwin' ? { x: 18, y: 18 } : undefined,
     webPreferences: {

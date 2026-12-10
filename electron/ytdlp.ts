@@ -190,6 +190,25 @@ function moveFileSync(src: string, dest: string): void {
   }
 }
 
+async function moveFileAsync(src: string, dest: string): Promise<void> {
+  await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+  try {
+    await fs.promises.rename(src, dest);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EXDEV' || code === 'EPERM' || code === 'EACCES') {
+      await fs.promises.copyFile(src, dest);
+      try {
+        await fs.promises.unlink(src);
+      } catch {
+        // ignore source unlink error after copy
+      }
+      return;
+    }
+    throw err;
+  }
+}
+
 function resolvePlatformFromExtractor(extractor?: string): Exclude<PlatformId, 'all'> | null {
   if (!extractor) return null;
   const lower = extractor.toLowerCase();
@@ -437,6 +456,12 @@ export function mapYtdlpError(rawMsg: string): string {
 
   if (lower.includes('enospc') || lower.includes('no space left on device') || lower.includes('disk full')) {
     return '磁盘剩余空间不足，无法继续写入媒体文件。请清理磁盘空间或更换保存目录后重试。';
+  }
+  if (
+    lower.includes('postprocessing') &&
+    (lower.includes('error opening input files') || lower.includes('operation timed out'))
+  ) {
+    return '后处理读取文件超时（通常因 Google Drive / iCloud 等云盘目录中已存在同名在线占位文件）。请删除或重命名旧文件后重试，新版已改为本地 SSD 完整封装后再自动移入云盘。';
   }
   if (
     lower.includes('i/o operation on closed file') ||
@@ -1995,7 +2020,7 @@ export class DownloadManager {
         const patches = Array.from(this.pendingProgressPatches.values());
         this.pendingProgressPatches.clear();
         this.progressListener?.(patches);
-      }, 150);
+      }, 250);
     }
   }
 
@@ -2619,9 +2644,9 @@ export class DownloadManager {
         '-P',
         `thumbnail:${stagingDir}`,
         '-P',
-        `subtitle:${keepExternalSubs ? task.outputDir : stagingDir}`,
+        `subtitle:${keepExternalSubs && !cloudTarget ? task.outputDir : stagingDir}`,
         '-P',
-        `home:${task.outputDir}`,
+        `home:${cloudTarget ? stagingDir : task.outputDir}`,
         '-o',
         finalTemplate
       );
@@ -3152,9 +3177,19 @@ export class DownloadManager {
             }
           }
 
-          // If output remained in stagingDir (e.g. live stop interrupted before MoveFilesAfterDownloadPP),
-          // move or remux it safely to task.outputDir BEFORE cleaning stagingDir so recordings are never lost!
+          // If output remained in stagingDir (e.g. cloudTarget local SSD staging or live stop before MoveFiles),
+          // move or remux it asynchronously to task.outputDir BEFORE cleaning stagingDir so recordings are never lost!
+          let cloudMoveError: string | undefined;
           if (!finalOutput && (wasStopRequested || code === 0)) {
+            if (cloudTarget && task.status !== 'finalizing') {
+              task.status = 'finalizing';
+              task.progress = 100;
+              task.speed = undefined;
+              task.eta = undefined;
+              this.appendLog(task, '本地封装已完成，正在异步移入云盘目录...');
+              task.updatedAt = Date.now();
+              this.emitTasks(false);
+            }
             if (
               task.outputPath &&
               isPathWithinDir(task.outputPath, stagingDir) &&
@@ -3164,9 +3199,10 @@ export class DownloadManager {
                 const destPath = resolveUniqueDestPath(
                   path.join(task.outputDir, path.basename(task.outputPath))
                 );
-                moveFileSync(task.outputPath, destPath);
+                await moveFileAsync(task.outputPath, destPath);
                 finalOutput = destPath;
               } catch (moveErr) {
+                cloudMoveError = moveErr instanceof Error ? moveErr.message : String(moveErr);
                 logger.warn('ytdlp', `Direct staging move failed for task ${task.id}`, moveErr);
               }
             }
@@ -3192,6 +3228,20 @@ export class DownloadManager {
             }
           }
 
+          if (cloudTarget && !finalOutput && code === 0) {
+            task.status = 'failed';
+            task.speed = undefined;
+            task.eta = undefined;
+            task.error = `移入云盘目录失败（本地暂存文件已保留防丢失）：${cloudMoveError || '请检查云盘同步状态与磁盘空间后重试'}`;
+            this.appendLog(task, `失败：${task.error}`);
+            task.updatedAt = Date.now();
+            this.emitTasks(true);
+            this.lifecycleListener?.({ type: 'task-failed', task: { ...task, logs: [...task.logs] } });
+            this.lifecycleListener?.({ type: 'task-ended', task: { ...task, logs: [...task.logs] } });
+            this.pumpQueue();
+            return;
+          }
+
           if (code === 0 || (wasStopRequested && finalOutput)) {
             // Optionally copy standalone high-res thumbnail file to outputDir before cleaning staging
             if (task.saveThumbnailFile && finalOutput) {
@@ -3207,7 +3257,7 @@ export class DownloadManager {
                         `${path.parse(finalOutput).name}${path.extname(thumbEntry)}`
                       )
                     );
-                    fs.copyFileSync(path.join(stagingDir, thumbEntry), destThumb);
+                    await fs.promises.copyFile(path.join(stagingDir, thumbEntry), destThumb);
                     this.appendLog(task, `已另存高清封面：${path.basename(destThumb)}`);
                   }
                 }

@@ -96,7 +96,7 @@ const WatcherAvatar: React.FC<{
   );
 };
 
-export const WatchlistView: React.FC<WatchlistViewProps> = ({
+export const WatchlistView: React.FC<WatchlistViewProps> = React.memo(({
   watchers,
   settings,
   onSaveSettings,
@@ -875,4 +875,4 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
       </div>
     </div>
   );
-};
+});

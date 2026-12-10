@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   ClipboardText,
@@ -600,48 +600,54 @@ export function App() {
     tr,
   ]);
 
-  const handleSaveSettings = async (partial: Partial<AppSettings>): Promise<AppSettings> => {
-    const next = await window.xcast.saveSettings(partial);
-    setSettings(next);
-    if (
-      partial.customYtdlpPath !== undefined ||
-      partial.customFfmpegPath !== undefined ||
-      partial.proxyMode !== undefined ||
-      partial.proxyUrl !== undefined ||
-      partial.bridgeEnabled !== undefined ||
-      partial.bridgePort !== undefined
-    ) {
-      const refreshedEnv = await window.xcast.getEnv();
-      setEnv(refreshedEnv);
-    }
-    if (partial.updateFeedUrl !== undefined) {
-      const refreshedUpdate = await window.xcast.getAppUpdateState().catch(() => null);
-      if (refreshedUpdate) {
-        setAppUpdateState(refreshedUpdate);
+  const handleSaveSettings = useCallback(
+    async (partial: Partial<AppSettings>): Promise<AppSettings> => {
+      const next = await window.xcast.saveSettings(partial);
+      setSettings(next);
+      if (
+        partial.customYtdlpPath !== undefined ||
+        partial.customFfmpegPath !== undefined ||
+        partial.proxyMode !== undefined ||
+        partial.proxyUrl !== undefined ||
+        partial.bridgeEnabled !== undefined ||
+        partial.bridgePort !== undefined
+      ) {
+        const refreshedEnv = await window.xcast.getEnv();
+        setEnv(refreshedEnv);
       }
-    }
-    if (partial.downloadDir !== undefined) {
-      void refreshDiskSpace(next.downloadDir);
-    }
-    return next;
-  };
+      if (partial.updateFeedUrl !== undefined) {
+        const refreshedUpdate = await window.xcast.getAppUpdateState().catch(() => null);
+        if (refreshedUpdate) {
+          setAppUpdateState(refreshedUpdate);
+        }
+      }
+      if (partial.downloadDir !== undefined) {
+        void refreshDiskSpace(next.downloadDir);
+      }
+      return next;
+    },
+    [refreshDiskSpace]
+  );
 
-  const handleRegenerateBridgeToken = async (): Promise<string> => {
+  const handleRegenerateBridgeToken = useCallback(async (): Promise<string> => {
     const nextToken = await window.xcast.regenerateBridgeToken();
     setSettings((prev) => (prev ? { ...prev, bridgeToken: nextToken } : prev));
     return nextToken;
-  };
+  }, []);
 
-  const handleRefreshEnv = async () => {
+  const handleRefreshEnv = useCallback(async () => {
     const refreshedEnv = await window.xcast.getEnv();
     setEnv(refreshedEnv);
-  };
+  }, []);
 
-  const handleStartDownload = async (payload: StartDownloadPayload): Promise<DownloadTask> => {
-    return window.xcast.startDownload(payload);
-  };
+  const handleStartDownload = useCallback(
+    async (payload: StartDownloadPayload): Promise<DownloadTask> => {
+      return window.xcast.startDownload(payload);
+    },
+    []
+  );
 
-  const handleToggleTheme = () => {
+  const handleToggleTheme = useCallback(() => {
     const nextTheme: ThemeMode = resolvedTheme === 'dark' ? 'light' : 'dark';
     void handleSaveSettings({ themeMode: nextTheme }).catch((err: unknown) => {
       pushToast({
@@ -650,9 +656,9 @@ export function App() {
         description: cleanIpcError(err, languageRef.current),
       });
     });
-  };
+  }, [handleSaveSettings, pushToast, resolvedTheme, tr]);
 
-  const handleToggleLanguage = () => {
+  const handleToggleLanguage = useCallback(() => {
     const nextLang: AppLanguage = language === 'en' ? 'zh-CN' : 'en';
     void handleSaveSettings({ language: nextLang }).catch((err: unknown) => {
       pushToast({
@@ -661,7 +667,56 @@ export function App() {
         description: cleanIpcError(err, languageRef.current),
       });
     });
-  };
+  }, [handleSaveSettings, language, pushToast, tr]);
+
+  const handleOpenCapture = useCallback(() => setActiveTab('capture'), []);
+  const handleOpenQueue = useCallback(() => setActiveTab('queue'), []);
+  const handleOpenSettings = useCallback(() => setActiveTab('settings'), []);
+  const handleOpenLegalModal = useCallback(() => setLegalModalOpen(true), []);
+  const handleCloseLegalModal = useCallback(() => setLegalModalOpen(false), []);
+  const handleReopenOnboarding = useCallback(() => setManualOnboardingOpen(true), []);
+  const handleCloseOnboarding = useCallback(() => setManualOnboardingOpen(false), []);
+
+  const handleStopAndSave = useCallback((id: string) => window.xcast.stopAndSave(id), []);
+  const handlePauseTask = useCallback((id: string) => window.xcast.pauseTask(id), []);
+  const handleResumeTask = useCallback((id: string) => window.xcast.resumeTask(id), []);
+  const handlePauseAllTasks = useCallback(() => window.xcast.pauseAll(), []);
+  const handleResumeAllTasks = useCallback(() => window.xcast.resumeAll(), []);
+  const handleCancelTask = useCallback((id: string) => window.xcast.cancelTask(id), []);
+  const handleRetryTask = useCallback((id: string) => window.xcast.retryTask(id), []);
+  const handleRetryAllInterrupted = useCallback(() => window.xcast.retryAllInterrupted(), []);
+  const handleDeleteTask = useCallback(
+    (id: string, moveToTrash?: boolean) => window.xcast.deleteTask(id, moveToTrash),
+    []
+  );
+  const handleClearFinished = useCallback(() => window.xcast.clearFinished(), []);
+  const handleAddWatcher = useCallback(
+    (payload: AddWatcherPayload) => window.xcast.addWatcher(payload),
+    []
+  );
+  const handleUpdateWatcher = useCallback(
+    (payload: UpdateWatcherPayload) => window.xcast.updateWatcher(payload),
+    []
+  );
+  const handleRemoveWatcher = useCallback((id: string) => window.xcast.removeWatcher(id), []);
+  const handleCheckWatcherNow = useCallback((id: string) => window.xcast.checkWatcherNow(id), []);
+  const handleCheckAllWatchers = useCallback(() => window.xcast.checkAllWatchers(), []);
+
+  // Keep a stable reference for CaptureView duplicate detection so 250ms progress ticks
+  // NEVER force the 3,000-line CaptureView (mounted even when hidden) to re-render!
+  const captureMatchCacheRef = useRef<{ sig: string; list: DownloadTask[] }>({ sig: '', list: [] });
+  const captureMatchTasks = useMemo(() => {
+    let sig = `${tasks.length}:`;
+    for (let i = 0; i < tasks.length; i += 1) {
+      const item = tasks[i];
+      sig += `${item.id}|${item.status}|${item.url}|${item.outputPath || ''};`;
+    }
+    if (captureMatchCacheRef.current.sig === sig) {
+      return captureMatchCacheRef.current.list;
+    }
+    captureMatchCacheRef.current = { sig, list: tasks };
+    return tasks;
+  }, [tasks]);
 
   return (
     <I18nProvider language={language}>
@@ -764,15 +819,15 @@ export function App() {
                   <CaptureView
                     settings={settings}
                     env={env}
-                    tasks={tasks}
+                    tasks={captureMatchTasks}
                     urlInputRef={urlInputRef}
                     focusSingleUrlRef={focusSingleUrlRef}
                     externalRequest={captureRequest}
                     primaryActionRef={capturePrimaryActionRef}
                     onSaveSettings={handleSaveSettings}
                     onStartDownload={handleStartDownload}
-                    onOpenQueue={() => setActiveTab('queue')}
-                    onOpenSettings={() => setActiveTab('settings')}
+                    onOpenQueue={handleOpenQueue}
+                    onOpenSettings={handleOpenSettings}
                     onToast={pushToast}
                   />
                 </div>
@@ -781,18 +836,18 @@ export function App() {
                   <QueueView
                     tasks={tasks}
                     searchInputRef={queueSearchInputRef}
-                    onStopAndSave={(id) => window.xcast.stopAndSave(id)}
-                    onPause={(id) => window.xcast.pauseTask(id)}
-                    onResume={(id) => window.xcast.resumeTask(id)}
-                    onPauseAll={() => window.xcast.pauseAll()}
-                    onResumeAll={() => window.xcast.resumeAll()}
-                    onCancel={(id) => window.xcast.cancelTask(id)}
-                    onRetry={(id) => window.xcast.retryTask(id)}
-                    onRetryAllInterrupted={() => window.xcast.retryAllInterrupted()}
-                    onDelete={(id, moveToTrash) => window.xcast.deleteTask(id, moveToTrash)}
-                    onClearFinished={() => window.xcast.clearFinished()}
-                    onGoCapture={() => setActiveTab('capture')}
-                    onGoSettings={() => setActiveTab('settings')}
+                    onStopAndSave={handleStopAndSave}
+                    onPause={handlePauseTask}
+                    onResume={handleResumeTask}
+                    onPauseAll={handlePauseAllTasks}
+                    onResumeAll={handleResumeAllTasks}
+                    onCancel={handleCancelTask}
+                    onRetry={handleRetryTask}
+                    onRetryAllInterrupted={handleRetryAllInterrupted}
+                    onDelete={handleDeleteTask}
+                    onClearFinished={handleClearFinished}
+                    onGoCapture={handleOpenCapture}
+                    onGoSettings={handleOpenSettings}
                     onConfirm={requestConfirm}
                     onToast={pushToast}
                   />
@@ -803,14 +858,12 @@ export function App() {
                     watchers={watchers}
                     settings={settings}
                     onSaveSettings={handleSaveSettings}
-                    onAddWatcher={(payload: AddWatcherPayload) => window.xcast.addWatcher(payload)}
-                    onUpdateWatcher={(payload: UpdateWatcherPayload) =>
-                      window.xcast.updateWatcher(payload)
-                    }
-                    onRemoveWatcher={(id) => window.xcast.removeWatcher(id)}
-                    onCheckWatcherNow={(id) => window.xcast.checkWatcherNow(id)}
-                    onCheckAllWatchers={() => window.xcast.checkAllWatchers()}
-                    onOpenQueue={() => setActiveTab('queue')}
+                    onAddWatcher={handleAddWatcher}
+                    onUpdateWatcher={handleUpdateWatcher}
+                    onRemoveWatcher={handleRemoveWatcher}
+                    onCheckWatcherNow={handleCheckWatcherNow}
+                    onCheckAllWatchers={handleCheckAllWatchers}
+                    onOpenQueue={handleOpenQueue}
                     onConfirm={requestConfirm}
                     onToast={pushToast}
                   />
@@ -826,8 +879,8 @@ export function App() {
                     onSaveSettings={handleSaveSettings}
                     onRegenerateBridgeToken={handleRegenerateBridgeToken}
                     onRefreshEnv={handleRefreshEnv}
-                    onOpenLegalModal={() => setLegalModalOpen(true)}
-                    onReopenOnboarding={() => setManualOnboardingOpen(true)}
+                    onOpenLegalModal={handleOpenLegalModal}
+                    onReopenOnboarding={handleReopenOnboarding}
                     onToast={pushToast}
                   />
                 )}
@@ -872,7 +925,7 @@ export function App() {
               diskSpace={diskSpace}
               onSaveSettings={handleSaveSettings}
               onRefreshEnv={handleRefreshEnv}
-              onClose={() => setManualOnboardingOpen(false)}
+              onClose={handleCloseOnboarding}
               onToast={pushToast}
             />
           )}
@@ -882,7 +935,7 @@ export function App() {
             open={legalModalOpen}
             legalAcceptedAt={settings?.legalAcceptedAt}
             appVersion={env?.appVersion}
-            onClose={() => setLegalModalOpen(false)}
+            onClose={handleCloseLegalModal}
           />
 
           {/* Unified confirm dialog */}
