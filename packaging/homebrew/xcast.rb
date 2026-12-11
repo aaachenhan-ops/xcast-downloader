@@ -1,7 +1,7 @@
 cask "xcast" do
   arch arm: "arm64", intel: "x64"
 
-  version "1.0.2"
+  version "1.0.3"
   sha256 arm:   :no_check,
          intel: :no_check
 

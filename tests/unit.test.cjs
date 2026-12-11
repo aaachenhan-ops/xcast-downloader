@@ -42,8 +42,16 @@ const {
 } = require(path.join(projectRoot, 'dist-electron/store.js'));
 const platforms = require(path.join(projectRoot, 'dist-electron/platforms.js'));
 const transcript = require(path.join(projectRoot, 'dist-electron/transcript.js'));
+const envMod = require(path.join(projectRoot, 'dist-electron/env.js'));
 const ytdlpMod = require(path.join(projectRoot, 'dist-electron/ytdlp.js'));
-const { DownloadManager, buildAuthAndProxyArgs, mapYtdlpError } = ytdlpMod;
+const {
+  DownloadManager,
+  buildAuthAndProxyArgs,
+  isLiveFromStartUnsupportedError,
+  isNoisyFfmpegLogLine,
+  mapYtdlpError,
+  parseFfmpegBitrateToSpeed,
+} = ytdlpMod;
 const { WatchlistManager, normalizeWatcherInput } = require(
   path.join(projectRoot, 'dist-electron/watchlist.js')
 );
@@ -469,6 +477,148 @@ It&#x27;s &#34;quoted&#34; &mdash; right&#8217;s &hellip;
   assert(
     mapYtdlpError('ERROR: Postprocessing: Error opening input files: Operation timed out').includes('云盘')
   );
+  const liveFromStartErr =
+    'ERROR: [twitter:broadcast] 2XynqZWdzWdKkX: --live-from-start is passed, but there are no formats that can be downloaded from the start. If you want to download from the current time, use --no-live-from-start';
+  assert.strictEqual(isLiveFromStartUnsupportedError(liveFromStartErr), true);
+  assert.strictEqual(isLiveFromStartUnsupportedError('HTTP Error 404: Not Found'), false);
+  assert(mapYtdlpError(liveFromStartErr).includes('不支持从开播处回溯'));
+  assert(
+    mapYtdlpError('[twitter] 2131229719827972125: No video could be found in this tweet').includes(
+      'broadcasts'
+    )
+  );
+
+  // FFmpeg bitrate parser & noisy HLS chunk log filter
+  assert.strictEqual(
+    parseFfmpegBitrateToSpeed(
+      'frame=   45 fps= 45 q=-1.0 size=     256KiB time=00:00:02.08 bitrate=1811.4kbits/s speed=2.08x'
+    ),
+    '1.81 Mbps'
+  );
+  assert.strictEqual(
+    parseFfmpegBitrateToSpeed('frame= 12 size= 128KiB time=00:00:01.00 bitrate=842.6kbits/s'),
+    '843 kbps'
+  );
+  assert.strictEqual(
+    isNoisyFfmpegLogLine("[in#0 @ 0x140606d90] Opening 'https://example.com/chunk_1.ts' for reading"),
+    true
+  );
+  assert.strictEqual(isNoisyFfmpegLogLine('mime type is not rfc8216 compliant'), true);
+  assert.strictEqual(isNoisyFfmpegLogLine('ERROR: ffmpeg exited with code 251'), false);
+  assert.strictEqual(isNoisyFfmpegLogLine('[FixupM3u8] Fixing MPEG-TS in MP4 container'), false);
+
+  // buildSpawnEnv HTTP(S) proxy propagation for ffmpeg (and socks5/direct guards)
+  const httpProxyEnv = envMod.buildSpawnEnv(null, null, 'system', 'http://127.0.0.1:7897');
+  assert.strictEqual(httpProxyEnv.http_proxy, 'http://127.0.0.1:7897');
+  assert.strictEqual(httpProxyEnv.https_proxy, 'http://127.0.0.1:7897');
+  const socksProxyEnv = envMod.buildSpawnEnv(null, null, 'custom', 'socks5h://127.0.0.1:7897');
+  assert.notStrictEqual(socksProxyEnv.http_proxy, 'socks5h://127.0.0.1:7897');
+  const directProxyEnv = envMod.buildSpawnEnv(null, null, 'direct', 'http://127.0.0.1:7897');
+  assert.strictEqual(directProxyEnv.http_proxy, undefined);
+  assert.strictEqual(directProxyEnv.https_proxy, undefined);
+
+  // Offline DownloadManager test: --live-from-start auto-fallback -> --no-live-from-start + live ffmpeg progress
+  if (process.platform !== 'win32') {
+    const liveFallbackData = path.join(tmpRoot, 'live-fallback-data');
+    const liveFallbackOut = path.join(tmpRoot, 'live-fallback-out');
+    const fakeBinDir = path.join(tmpRoot, 'fake-bin');
+    fs.mkdirSync(liveFallbackData, { recursive: true });
+    fs.mkdirSync(liveFallbackOut, { recursive: true });
+    fs.mkdirSync(fakeBinDir, { recursive: true });
+
+    const argsLogPath = path.join(liveFallbackData, 'ytdlp-calls.log');
+    const fakeFfmpegPath = path.join(fakeBinDir, 'ffmpeg');
+    fs.writeFileSync(fakeFfmpegPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const fakeYtdlpPath = path.join(fakeBinDir, 'yt-dlp');
+    fs.writeFileSync(
+      fakeYtdlpPath,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(argsLogPath)}, JSON.stringify(args) + '\\n');
+if (args.includes('--live-from-start')) {
+  process.stderr.write(${JSON.stringify(liveFromStartErr + '\n')});
+  process.exit(1);
+}
+if (!args.includes('--no-live-from-start') || !args.includes('--no-quiet')) {
+  process.stderr.write('ERROR: missing expected fallback flags\\n');
+  process.exit(2);
+}
+const outFile = path.join(${JSON.stringify(liveFallbackOut)}, 'x-live-fallback.mp4');
+process.stdout.write('XCAST_PREDEST:' + outFile + '\\n');
+process.stderr.write("[in#0 @ 0x1] Opening 'https://video.pscp.tv/chunk_1.ts' for reading\\n");
+process.stderr.write('frame= 120 fps= 24 q=-1.0 size= 1024KiB time=00:00:08.50 bitrate=1950.4kbits/s speed=1.00x\\n');
+fs.writeFileSync(outFile, Buffer.alloc(4096, 1));
+process.stdout.write('[FixupM3u8] Fixing MPEG-TS in MP4 container\\n');
+process.stdout.write('XCAST_FILEPATH:' + outFile + '\\n');
+process.exit(0);
+`,
+      { mode: 0o755 }
+    );
+
+    const fbStore = new AppStore(liveFallbackData);
+    fbStore.saveSettings({
+      downloadDir: liveFallbackOut,
+      proxyMode: 'direct',
+      customYtdlpPath: fakeYtdlpPath,
+      customFfmpegPath: fakeFfmpegPath,
+      liveFromStart: true,
+    });
+    const fbMgr = new DownloadManager(fbStore);
+    const seenPatches = [];
+    fbMgr.setProgressListener((patches) => seenPatches.push(...patches));
+
+    const completedPromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Live fallback test timed out')), 10000);
+      fbMgr.setLifecycleListener((ev) => {
+        if (ev.type === 'task-completed') {
+          clearTimeout(timer);
+          resolve(ev.task);
+        } else if (ev.type === 'task-failed') {
+          clearTimeout(timer);
+          reject(new Error(`Live fallback task failed unexpectedly: ${ev.task.error}`));
+        }
+      });
+    });
+
+    await fbMgr.startDownload({
+      url: 'https://x.com/i/broadcasts/2XynqZWdzWdKkX',
+      title: 'X Live Fallback Test',
+      uploader: 'Host',
+      platform: 'x',
+      isLive: true,
+      liveFromStart: true,
+      formatId: 'live-2000',
+      formatLabel: '720p',
+      audioOnly: false,
+    });
+
+    const completedTask = await completedPromise;
+    assert.strictEqual(completedTask.status, 'completed');
+    assert.strictEqual(completedTask.liveFromStart, false, 'Task should persist liveFromStart=false after fallback');
+    assert.strictEqual(completedTask.elapsedSeconds, 9, `Expected elapsedSeconds=9, got ${completedTask.elapsedSeconds}`);
+    assert(
+      completedTask.logs.some((l) => l.includes('已自动切换为从当前时间点实时录制')),
+      'Expected fallback notice in task logs'
+    );
+    assert(
+      !completedTask.logs.some((l) => l.includes('chunk_1.ts')),
+      'Noisy ffmpeg chunk Opening line must be filtered out of task logs'
+    );
+    const callLines = fs
+      .readFileSync(argsLogPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    assert.strictEqual(callLines.length, 2, `Expected 2 yt-dlp invocations (try + fallback), got ${callLines.length}`);
+    assert(callLines[0].includes('--live-from-start'));
+    assert(callLines[1].includes('--no-live-from-start'));
+    assert(callLines[1].includes('--no-quiet'));
+    await fbMgr.shutdownAll();
+    fbStore.flushSync();
+  }
 
   // retryAllInterrupted must retry failed & interrupted tasks, NEVER manually canceled or manually paused tasks
   const retryDir = path.join(tmpRoot, 'retry-semantics');

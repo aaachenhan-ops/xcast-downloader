@@ -2,6 +2,20 @@
 
 All notable changes to XCast will be documented in this file.
 
+## [1.0.3] - 2026-12-11
+
+Focused livestream recording reliability, live telemetry, and X broadcast/tweet error diagnosis release.
+
+### Livestream Recording Reliability & Telemetry
+- **Automatic `--live-from-start` Fallback**: When a livestream (such as X/Periscope broadcasts, Twitch, Kick, or Bilibili Live) does not support DVR from-start recording and rejects `--live-from-start`, XCast now automatically falls back to `--no-live-from-start` and begins live recording seamlessly across manual captures, batch queues, browser extension sends, and Watchlist auto-recording.
+- **Restored Live `ffmpeg` Recording Progress & Post-Processing Events**: Added `--no-quiet` alongside `--print` hooks so `yt-dlp` no longer suppresses `ffmpeg` live statistics or post-processing logs (`[FixupM3u8]`, `[VideoRemuxer]`, `[MoveFiles]`). Recording cards now display real-time elapsed duration, written bytes, and live bitrate (`Mbps` / `kbps`), while noisy per-segment HLS `Opening ...` lines are filtered out of task logs.
+- **HTTP(S) Proxy & CA Bundle Propagation to `ffmpeg`**: Propagated resolved system/custom `http://` & `https://` proxies via environment variables to `ffmpeg` child processes (while guarding `socks5` and direct modes), and added macOS `certifi/cacert.pem` fallback for `SSL_CERT_FILE`.
+- **Abrupt Live Disconnect Auto-Salvage & Cloud-Safe Remux**: If a live broadcast drops unexpectedly after writing `>= 128 KB`, XCast now automatically salvages and remuxes the staged MPEG-TS `.part` stream locally on SSD before asynchronously moving the completed MP4 into the output (or cloud-synced) directory.
+
+### X / Twitter Diagnosis & Tests
+- **Actionable `TweetTombstone` Diagnosis**: Added clear guidance when X guest requests return `No video could be found in this tweet` (advising browser Cookie / Companion Extension auth or direct `x.com/i/broadcasts/...` replay links).
+- **Expanded Regression Tests**: Added offline regression coverage in `tests/unit.test.cjs` for `--live-from-start` auto-fallback, live `ffmpeg` bitrate/log filtering, HTTP(S) proxy env propagation, and X tweet error mapping.
+
 ## [1.0.2] - 2026-12-10
 
 Focused smoothness, UI responsiveness, and cloud-drive download reliability release.

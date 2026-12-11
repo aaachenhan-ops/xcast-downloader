@@ -277,7 +277,8 @@ export function findBinary(name: string, customPath?: string): string | null {
 export function buildSpawnEnv(
   ytdlpPath?: string | null,
   ffmpegPath?: string | null,
-  proxyMode?: ProxyMode
+  proxyMode?: ProxyMode,
+  resolvedProxy?: string
 ): NodeJS.ProcessEnv {
   const home = os.homedir();
   const extraDirs = [
@@ -325,10 +326,32 @@ export function buildSpawnEnv(
   env.PYTHONUTF8 = '1';
   env.PYTHONIOENCODING = 'utf-8';
 
+  // Propagate resolved HTTP(S) proxy via environment so ffmpeg child processes invoked by yt-dlp
+  // (live HLS recording, --download-sections clipping) also route through the active system/custom proxy.
+  // Avoid setting http_proxy for socks5(h) URLs because ffmpeg's HTTP protocol does not accept socks schemes there.
+  const trimmedProxy = resolvedProxy?.trim() || '';
+  if (
+    proxyMode !== 'direct' &&
+    trimmedProxy &&
+    /^https?:\/\/[^\s\x00-\x1f\x7f]+$/i.test(trimmedProxy)
+  ) {
+    env.http_proxy = trimmedProxy;
+    env.https_proxy = trimmedProxy;
+    env.HTTP_PROXY = trimmedProxy;
+    env.HTTPS_PROXY = trimmedProxy;
+  }
+
   // Static-linked OpenSSL inside bundled ffmpeg requires an explicit CA bundle on macOS
   // when yt-dlp delegates HTTPS stream clipping (--download-sections) or HLS directly to ffmpeg.
-  if (process.platform === 'darwin' && !env.SSL_CERT_FILE && fs.existsSync('/etc/ssl/cert.pem')) {
-    env.SSL_CERT_FILE = '/etc/ssl/cert.pem';
+  if (process.platform === 'darwin' && !env.SSL_CERT_FILE) {
+    if (fs.existsSync('/etc/ssl/cert.pem')) {
+      env.SSL_CERT_FILE = '/etc/ssl/cert.pem';
+    } else if (ytdlpPath) {
+      const certifiPem = path.join(path.dirname(ytdlpPath), '_internal', 'certifi', 'cacert.pem');
+      if (fs.existsSync(certifiPem)) {
+        env.SSL_CERT_FILE = certifiPem;
+      }
+    }
   }
 
   return env;

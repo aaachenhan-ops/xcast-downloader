@@ -450,10 +450,74 @@ export function isCloudStoragePath(dirPath: string): boolean {
   );
 }
 
+export function isLiveFromStartUnsupportedError(rawMsg: string): boolean {
+  const lower = (rawMsg || '').toLowerCase();
+  if (!lower) return false;
+  return (
+    lower.includes('no-live-from-start') ||
+    (lower.includes('live-from-start') &&
+      (lower.includes('no formats') ||
+        lower.includes('cannot be downloaded from the start') ||
+        lower.includes('not supported') ||
+        lower.includes('unavailable')))
+  );
+}
+
+export function parseFfmpegBitrateToSpeed(line: string): string | undefined {
+  const match = line.match(/\bbitrate=\s*([\d.]+)\s*(k|M)?bits\/s/i);
+  if (!match) return undefined;
+  const rawVal = parseFloat(match[1]);
+  if (!Number.isFinite(rawVal) || rawVal <= 0) return undefined;
+  const unit = (match[2] || '').toLowerCase();
+  const kbps = unit === 'm' ? rawVal * 1000 : unit === 'k' ? rawVal : rawVal / 1000;
+  if (kbps >= 1000) {
+    return `${(kbps / 1000).toFixed(2)} Mbps`;
+  }
+  return `${Math.round(kbps)} kbps`;
+}
+
+export function isNoisyFfmpegLogLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return true;
+  // Never suppress explicit errors or yt-dlp stage markers
+  if (
+    /^(?:ERROR|WARNING):/i.test(trimmed) ||
+    /\b(?:error|failed|invalid|denied|timed out|no space|refused|403|404|410|412|429|500|502|503)\b/i.test(
+      trimmed
+    )
+  ) {
+    return false;
+  }
+  if (
+    /^\[(?:in#\d+|out#\d+[^]]*|https?|hls|tcp|tls|mpegts|mov,mp4[^]]*|aac|h264|hevc)\s*@/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^Opening\s+'https?:\/\//i.test(trimmed) ||
+    /^mime type is not rfc8216 compliant$/i.test(trimmed) ||
+    /^(?:Input|Output)\s+#\d+,/i.test(trimmed) ||
+    /^(?:Stream\s+#\d+:|Stream mapping:|Metadata:|Program\s+\d+|Duration:|Press \[q\] to stop)/i.test(
+      trimmed
+    ) ||
+    /^(?:variant_bitrate|encoder|TKEY|TMED|TMOO|TIT3|JSONMetadata|major_brand|minor_version|compatible_brands|handler_name|vendor_id|comment)\s*:/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function mapYtdlpError(rawMsg: string): string {
   const msg = rawMsg.trim();
   const lower = msg.toLowerCase();
 
+  if (isLiveFromStartUnsupportedError(msg)) {
+    return '当前直播源不支持从开播处回溯 (--live-from-start)，请关闭「尝试从开播处追录」后重试实时录制。';
+  }
   if (lower.includes('enospc') || lower.includes('no space left on device') || lower.includes('disk full')) {
     return '磁盘剩余空间不足，无法继续写入媒体文件。请清理磁盘空间或更换保存目录后重试。';
   }
@@ -532,6 +596,9 @@ export function mapYtdlpError(rawMsg: string): string {
     lower.includes('failed to resolve')
   ) {
     return '网络连接或代理访问失败。请确认网络代理已开启，或前往「设置与诊断」切换系统代理 / 自定义代理地址。';
+  }
+  if (lower.includes('no video could be found in this tweet')) {
+    return '未在该推文中解析到视频（X 对未登录请求会隐藏敏感/年龄受限推文或部分直播卡片，也可能是原推文已删除）。建议：1) 在右上角「凭证」切换浏览器 Cookie，或使用伴生扩展一键发送；2) 若下载刚结束的直播回放，请直接粘贴广播直链（x.com/i/broadcasts/...）。';
   }
   if (
     lower.includes('broadcast') &&
@@ -1714,7 +1781,8 @@ async function salvageStagingMediaToOutput(
   stagingDir: string,
   container: string,
   ffmpegPath: string | null,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  minBytes = 1
 ): Promise<string | undefined> {
   if (!fs.existsSync(stagingDir)) return undefined;
   try {
@@ -1725,7 +1793,7 @@ async function salvageStagingMediaToOutput(
       const fullPath = path.join(stagingDir, entry);
       try {
         const stat = fs.lstatSync(fullPath);
-        if (!stat.isFile() || stat.size <= 0) continue;
+        if (!stat.isFile() || stat.size < minBytes) continue;
         const isPart = /\.part$/i.test(entry);
         const stripped = isPart ? entry.slice(0, -'.part'.length) : entry;
         if (!/\.(mp4|mkv|ts|m4a|mp3|flac|wav|webm|flv|mov|aac|opus|ogg)$/i.test(stripped)) continue;
@@ -1751,8 +1819,10 @@ async function salvageStagingMediaToOutput(
       : `.${container}`;
     const desiredDest = resolveUniqueDestPath(path.join(task.outputDir, `${parsedName.name}${targetExt}`));
 
-    // When salvaging an interrupted live .part stream, remux with ffmpeg if available so container headers (moov) are valid
+    // When salvaging an interrupted live .part stream, remux on local staging SSD first so
+    // container headers (moov) are valid AND cloud-drive targets never hang during ffmpeg writes.
     if (picked.isPart && ffmpegPath && !task.audioOnly) {
+      const localRemuxPath = path.join(stagingDir, `${parsedName.name}.xcast-remux${targetExt}`);
       const remuxArgs = [
         '-y',
         '-hide_banner',
@@ -1768,20 +1838,21 @@ async function salvageStagingMediaToOutput(
       if (container === 'mp4') {
         remuxArgs.push('-movflags', '+faststart');
       }
-      remuxArgs.push(desiredDest);
+      remuxArgs.push(localRemuxPath);
       try {
         await execFileAsync(ffmpegPath, remuxArgs, {
           env,
           timeout: 120000,
           windowsHide: true,
         });
-        if (fs.existsSync(desiredDest) && fs.statSync(desiredDest).size > 0) {
+        if (fs.existsSync(localRemuxPath) && fs.statSync(localRemuxPath).size > 0) {
+          await moveFileAsync(localRemuxPath, desiredDest);
           return desiredDest;
         }
       } catch (remuxErr) {
         logger.warn('ytdlp', `Staging live remux fallback failed for task ${task.id}, moving raw file`, remuxErr);
         try {
-          if (fs.existsSync(desiredDest)) fs.unlinkSync(desiredDest);
+          if (fs.existsSync(localRemuxPath)) fs.unlinkSync(localRemuxPath);
         } catch {
           // ignore
         }
@@ -1789,7 +1860,7 @@ async function salvageStagingMediaToOutput(
     }
 
     const fallbackDest = resolveUniqueDestPath(path.join(task.outputDir, cleanName));
-    moveFileSync(picked.fullPath, fallbackDest);
+    await moveFileAsync(picked.fullPath, fallbackDest);
     return fallbackDest;
   } catch (err) {
     logger.warn('ytdlp', `Failed to salvage staging media for task ${task.id}`, err);
@@ -1877,6 +1948,7 @@ export class DownloadManager {
   private pauseRequested = new Set<string>();
   private stallRestartRequested = new Set<string>();
   private stallRetries = new Map<string, number>();
+  private liveFromStartFallbackUsed = new Set<string>();
   private lastProgressAt = new Map<string, number>();
   private lastProgressBytes = new Map<string, number>();
   private lastProgressFrag = new Map<string, number>();
@@ -2527,13 +2599,13 @@ export class DownloadManager {
         }
       }
 
-      const env = buildSpawnEnv(ytdlpPath, ffmpegPath, settings.proxyMode);
       const proxy = await resolveEffectiveProxy(settings, safeUrl);
       if (!this.isTaskStillQueued(task.id)) {
         this.launchingIds.delete(task.id);
         this.pumpQueue();
         return;
       }
+      const env = buildSpawnEnv(ytdlpPath, ffmpegPath, settings.proxyMode, proxy);
 
       const ephemeralStatus = validateEphemeralCookieFile(
         task.ephemeralCookieFile,
@@ -2607,6 +2679,7 @@ export class DownloadManager {
       );
 
       const args: string[] = [
+        '--no-quiet',
         '--newline',
         '--progress',
         '--no-warnings',
@@ -2658,6 +2731,8 @@ export class DownloadManager {
       if (task.isLive) {
         if (task.liveFromStart) {
           args.push('--live-from-start');
+        } else {
+          args.push('--no-live-from-start');
         }
         if (task.audioOnly) {
           args.push(
@@ -2915,8 +2990,9 @@ export class DownloadManager {
 
         // Parse ffmpeg live & VOD clipping (--download-sections) progress lines
         if (line.includes('time=') && line.includes('size=')) {
-          const timeMatch = line.match(/time=(\d+:\d+:\d+(?:\.\d+)?)/);
-          const sizeMatch = line.match(/size=\s*([\d.]+\s*\w+)/);
+          const timeMatch = line.match(/(?:^|\s)time=(\d+:\d+:\d+(?:\.\d+)?)/);
+          const sizeMatch = line.match(/\bL?size=\s*([\d.]+\s*[KMGT]?i?B)/i);
+          const bitrateSpeed = parseFfmpegBitrateToSpeed(line);
           const prevElapsed = task.elapsedSeconds ?? -1;
           const prevBytes = this.lastProgressBytes.get(task.id) ?? 0;
           let progressed = false;
@@ -2935,6 +3011,9 @@ export class DownloadManager {
               task.downloadedBytes = parsedBytes;
               this.lastProgressBytes.set(task.id, parsedBytes);
             }
+          }
+          if (bitrateSpeed && task.status === 'recording') {
+            task.speed = bitrateSpeed;
           }
           const now = Date.now();
           if (progressed) {
@@ -3033,7 +3112,9 @@ export class DownloadManager {
 
         if (!line.startsWith('[download]')) {
           this.lastProgressAt.set(task.id, Date.now());
-          this.appendLog(task, line);
+          if (!isNoisyFfmpegLogLine(line)) {
+            this.appendLog(task, line);
+          }
         }
       };
 
@@ -3071,6 +3152,7 @@ export class DownloadManager {
         this.cancelRequested.delete(task.id);
         this.pauseRequested.delete(task.id);
         this.stallRestartRequested.delete(task.id);
+        this.liveFromStartFallbackUsed.delete(task.id);
         this.lastProgressAt.delete(task.id);
         this.lastProgressBytes.delete(task.id);
         this.lastProgressFrag.delete(task.id);
@@ -3112,6 +3194,7 @@ export class DownloadManager {
           if (wasCancelRequested) {
             cleanupPartialFiles(task, this.store.getDataDir());
             this.stallRetries.delete(task.id);
+            this.liveFromStartFallbackUsed.delete(task.id);
             task.status = 'canceled';
             task.speed = undefined;
             task.eta = undefined;
@@ -3161,6 +3244,34 @@ export class DownloadManager {
             return;
           }
 
+          // Auto-fallback when a live broadcast (e.g. X / Twitch / Kick / Bilibili) rejects --live-from-start
+          if (
+            code !== 0 &&
+            !wasStopRequested &&
+            task.isLive &&
+            task.liveFromStart &&
+            !this.liveFromStartFallbackUsed.has(task.id) &&
+            isLiveFromStartUnsupportedError(stderrTail)
+          ) {
+            this.liveFromStartFallbackUsed.add(task.id);
+            task.liveFromStart = false;
+            task.status = 'queued';
+            task.error = undefined;
+            task.speed = undefined;
+            task.eta = undefined;
+            task.outputPath = undefined;
+            task.predestPath = undefined;
+            task.updatedAt = Date.now();
+            this.appendLog(
+              task,
+              '当前直播源不支持从开播处回溯 (--live-from-start)，已自动切换为从当前时间点实时录制...'
+            );
+            logger.info('ytdlp', `Live task ${task.id} does not support --live-from-start, retrying with --no-live-from-start`);
+            this.emitTasks(true);
+            this.pumpQueue();
+            return;
+          }
+
           // Prefer an output path that is already outside stagingDir (i.e. inside outputDir)
           let finalOutput: string | undefined;
           if (
@@ -3180,6 +3291,7 @@ export class DownloadManager {
           // If output remained in stagingDir (e.g. cloudTarget local SSD staging or live stop before MoveFiles),
           // move or remux it asynchronously to task.outputDir BEFORE cleaning stagingDir so recordings are never lost!
           let cloudMoveError: string | undefined;
+          let wasSalvagedAfterLiveDrop = false;
           if (!finalOutput && (wasStopRequested || code === 0)) {
             if (cloudTarget && task.status !== 'finalizing') {
               task.status = 'finalizing';
@@ -3215,6 +3327,21 @@ export class DownloadManager {
                 env
               );
             }
+          } else if (!finalOutput && code !== 0 && !wasStopRequested && task.isLive) {
+            // If an active live stream dropped abruptly after writing real media (>= 128 KB),
+            // salvage and remux the recorded MPEG-TS .part so the user never loses an hours-long broadcast!
+            const salvaged = await salvageStagingMediaToOutput(
+              task,
+              stagingDir,
+              container,
+              ffmpegPath,
+              env,
+              128 * 1024
+            );
+            if (salvaged) {
+              finalOutput = salvaged;
+              wasSalvagedAfterLiveDrop = true;
+            }
           }
 
           if (finalOutput) {
@@ -3229,6 +3356,7 @@ export class DownloadManager {
           }
 
           if (cloudTarget && !finalOutput && code === 0) {
+            this.liveFromStartFallbackUsed.delete(task.id);
             task.status = 'failed';
             task.speed = undefined;
             task.eta = undefined;
@@ -3242,7 +3370,7 @@ export class DownloadManager {
             return;
           }
 
-          if (code === 0 || (wasStopRequested && finalOutput)) {
+          if (code === 0 || ((wasStopRequested || wasSalvagedAfterLiveDrop) && finalOutput)) {
             // Optionally copy standalone high-res thumbnail file to outputDir before cleaning staging
             if (task.saveThumbnailFile && finalOutput) {
               try {
@@ -3275,6 +3403,7 @@ export class DownloadManager {
             }
             cleanupTaskStagingDir(task.id, this.store.getDataDir());
             this.stallRetries.delete(task.id);
+            this.liveFromStartFallbackUsed.delete(task.id);
             task.status = 'completed';
             task.progress = 100;
             task.speed = undefined;
@@ -3285,7 +3414,9 @@ export class DownloadManager {
               task,
               wasStopRequested
                 ? `已安全停止并保存：${finalOutput}`
-                : `下载完成：${finalOutput || task.outputDir}`
+                : wasSalvagedAfterLiveDrop
+                  ? `直播流已断开，已自动抢救并无损封装保存：${finalOutput}`
+                  : `下载完成：${finalOutput || task.outputDir}`
             );
             task.updatedAt = Date.now();
             this.emitTasks(true);
@@ -3294,6 +3425,7 @@ export class DownloadManager {
           } else if (wasStopRequested) {
             cleanupTaskStagingDir(task.id, this.store.getDataDir());
             this.stallRetries.delete(task.id);
+            this.liveFromStartFallbackUsed.delete(task.id);
             task.status = 'failed';
             task.speed = undefined;
             task.eta = undefined;
@@ -3304,6 +3436,7 @@ export class DownloadManager {
             this.lifecycleListener?.({ type: 'task-failed', task: { ...task, logs: [...task.logs] } });
             this.lifecycleListener?.({ type: 'task-ended', task: { ...task, logs: [...task.logs] } });
           } else {
+            this.liveFromStartFallbackUsed.delete(task.id);
             task.status = 'failed';
             task.speed = undefined;
             task.eta = undefined;
@@ -3483,6 +3616,7 @@ export class DownloadManager {
     if (task.status === 'queued' || task.status === 'paused') {
       cleanupPartialFiles(task, this.store.getDataDir());
       this.stallRetries.delete(task.id);
+      this.liveFromStartFallbackUsed.delete(task.id);
       task.status = 'canceled';
       task.speed = undefined;
       task.eta = undefined;
@@ -3511,6 +3645,7 @@ export class DownloadManager {
 
   private resetTaskForRetry(task: DownloadTask, logMessage: string): void {
     this.stallRetries.delete(task.id);
+    this.liveFromStartFallbackUsed.delete(task.id);
     task.status = 'queued';
     task.progress = 0;
     task.speed = undefined;
@@ -3585,6 +3720,7 @@ export class DownloadManager {
 
     cleanupPartialFiles(task, this.store.getDataDir());
     this.stallRetries.delete(task.id);
+    this.liveFromStartFallbackUsed.delete(task.id);
 
     if (moveToTrash && task.outputPath && fs.existsSync(task.outputPath)) {
       const resolvedOutput = path.resolve(task.outputPath);
